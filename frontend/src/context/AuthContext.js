@@ -33,6 +33,7 @@ export function AuthProvider({ children }) {
     setUser({
       id: data.user_id,
       full_name: data.full_name,
+      clinic_name: data.clinic_name,
       role: data.role,
       clinic_id: data.clinic_id,
     });
