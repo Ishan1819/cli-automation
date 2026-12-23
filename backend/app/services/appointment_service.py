@@ -1,9 +1,15 @@
-from datetime import datetime
+from datetime import datetime, time
 from fastapi import HTTPException, status
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 from app.models.clinic import User
 from app.models.clinic_management import Appointment, Patient
+
+
+SLOT_INTERVAL_MINUTES = 15
+DEFAULT_APPOINTMENT_DURATION_MINUTES = 30
+CLINIC_OPEN_TIME = time(8, 0)
+CLINIC_CLOSE_TIME = time(18, 0)
 
 
 def ensure_doctor(db: Session, clinic_id: int, doctor_id: int) -> None:
@@ -24,7 +30,17 @@ def validate_slot(db: Session, clinic_id: int, doctor_id: int, start: datetime,
         start = start.replace(tzinfo=None)
     if end.tzinfo is not None:
         end = end.replace(tzinfo=None)
-    if start < datetime.utcnow():
+    if start.minute % SLOT_INTERVAL_MINUTES != 0 or start.second or start.microsecond:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Appointment start time must align to a {SLOT_INTERVAL_MINUTES}-minute interval",
+        )
+    if start.time() < CLINIC_OPEN_TIME or end.date() != start.date() or end.time() > CLINIC_CLOSE_TIME:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Appointments must fall within clinic hours (08:00-18:00)",
+        )
+    if start < datetime.now():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Appointment cannot be in the past")
 
     query = select(Appointment).where(

@@ -1,5 +1,6 @@
 import re
 import smtplib
+from datetime import datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +12,7 @@ from app.core.security import create_access_token, hash_password
 from app.database.connection import Base, get_db
 from app.main import app
 from app.models.clinic import Clinic, User
-from app.models.clinic_management import Patient
+from app.models.clinic_management import Appointment, Patient
 
 
 @pytest.fixture
@@ -284,6 +285,150 @@ def test_logout_clears_session_cookies(otp_client):
 
     assert response.status_code == 200
     assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_appointment_availability_uses_fifteen_minute_slots_and_marks_conflicts(otp_client):
+    client, test_session, clinic_id, _sent_emails = otp_client
+    appointment_date = datetime.now().date() + timedelta(days=2)
+    with test_session() as db:
+        patient_user = User(
+            clinic_id=clinic_id,
+            email="patient@example.com",
+            full_name="Existing Patient",
+            password_hash=hash_password("OldPassword123"),
+            role="patient",
+        )
+        doctor = User(
+            clinic_id=clinic_id,
+            email="doctor@example.com",
+            full_name="Dr. Example",
+            password_hash=hash_password("SecurePassword123"),
+            role="doctor",
+        )
+        db.add_all([patient_user, doctor])
+        db.flush()
+        patient = Patient(clinic_id=clinic_id, user_id=patient_user.id)
+        db.add(patient)
+        db.flush()
+        db.add(Appointment(
+            clinic_id=clinic_id,
+            patient_id=patient.id,
+            doctor_id=doctor.id,
+            scheduled_start=datetime.combine(appointment_date, datetime.min.time()).replace(hour=9),
+            scheduled_end=datetime.combine(appointment_date, datetime.min.time()).replace(hour=9, minute=30),
+            duration_minutes=30,
+            status="scheduled",
+        ))
+        patient_user_id = patient_user.id
+        doctor_id = doctor.id
+        db.commit()
+    token = create_access_token(str(patient_user_id), clinic_id, "patient", auth_method="email_otp")
+    client.cookies.set("clinic_access_token", token, path="/api/v1")
+
+    response = client.get(
+        "/api/v1/appointments/availability",
+        params={"doctor_id": doctor_id, "date": appointment_date.isoformat()},
+    )
+
+    assert response.status_code == 200
+    result = {slot["start"][11:16]: slot["available"] for slot in response.json()["slots"]}
+    assert response.json()["interval_minutes"] == 15
+    assert result["09:00"] is False
+    assert result["09:15"] is False
+    assert result["09:30"] is True
+
+    invalid_booking = client.post(
+        "/api/v1/appointments/",
+        json={
+            "patient_id": 0,
+            "doctor_id": doctor_id,
+            "scheduled_start": f"{appointment_date.isoformat()}T09:10:00",
+            "duration_minutes": 30,
+        },
+    )
+    assert invalid_booking.status_code == 400
+    assert "15-minute interval" in invalid_booking.json()["detail"]
+
+    booking = client.post(
+        "/api/v1/appointments/",
+        json={
+            "patient_id": 0,
+            "doctor_id": doctor_id,
+            "scheduled_start": f"{appointment_date.isoformat()}T09:30:00",
+            "duration_minutes": 30,
+        },
+    )
+    assert booking.status_code == 201
+    assert booking.json()["scheduled_start"].startswith(appointment_date.isoformat())
+
+
+def test_patient_queue_returns_appointment_token_without_other_patient_details(otp_client):
+    client, test_session, clinic_id, _sent_emails = otp_client
+    now = datetime.now()
+    own_start = datetime.combine(now.date(), time(12, 0))
+    if own_start < now:
+        own_start = now.replace(second=0, microsecond=0)
+    earlier_start = own_start - timedelta(minutes=30)
+    with test_session() as db:
+        patient_user = User(
+            clinic_id=clinic_id,
+            email="patient@example.com",
+            full_name="Existing Patient",
+            password_hash=hash_password("OldPassword123"),
+            role="patient",
+        )
+        other_user = User(
+            clinic_id=clinic_id,
+            email="other.patient@example.com",
+            full_name="Other Patient",
+            password_hash=hash_password("OldPassword123"),
+            role="patient",
+        )
+        doctor = User(
+            clinic_id=clinic_id,
+            email="doctor@example.com",
+            full_name="Dr. Example",
+            password_hash=hash_password("SecurePassword123"),
+            role="doctor",
+        )
+        db.add_all([patient_user, other_user, doctor])
+        db.flush()
+        patient = Patient(clinic_id=clinic_id, user_id=patient_user.id)
+        other_patient = Patient(clinic_id=clinic_id, user_id=other_user.id)
+        db.add_all([patient, other_patient])
+        db.flush()
+        db.add_all([
+            Appointment(
+                clinic_id=clinic_id,
+                patient_id=other_patient.id,
+                doctor_id=doctor.id,
+                scheduled_start=earlier_start,
+                scheduled_end=earlier_start + timedelta(minutes=30),
+                duration_minutes=30,
+                status="scheduled",
+            ),
+            Appointment(
+                clinic_id=clinic_id,
+                patient_id=patient.id,
+                doctor_id=doctor.id,
+                scheduled_start=own_start,
+                scheduled_end=own_start + timedelta(minutes=30),
+                duration_minutes=30,
+                status="scheduled",
+            ),
+        ])
+        patient_user_id = patient_user.id
+        db.commit()
+    token = create_access_token(str(patient_user_id), clinic_id, "patient", auth_method="email_otp")
+    client.cookies.set("clinic_access_token", token, path="/api/v1")
+
+    response = client.get("/api/v1/appointments/queue")
+
+    assert response.status_code == 200
+    assert len(response.json()["entries"]) == 1
+    entry = response.json()["entries"][0]
+    assert entry["token_number"] == 2
+    assert "patient_name" not in entry
 
 
 def test_patient_password_session_token_cannot_access_patient_data(otp_client):

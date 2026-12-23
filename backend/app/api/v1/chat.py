@@ -28,7 +28,7 @@ def chat(payload: ChatRequest, user: User = Depends(require_roles("patient")),
             Appointment.clinic_id == user.clinic_id,
             Appointment.patient_id == patient.id,
             Appointment.status == "scheduled",
-            Appointment.scheduled_start >= datetime.utcnow(),
+            Appointment.scheduled_start >= datetime.now(),
         ).order_by(Appointment.scheduled_start.asc())
     ).all()
     doctors = db.scalars(

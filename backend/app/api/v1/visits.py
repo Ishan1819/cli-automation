@@ -71,6 +71,7 @@ def my_visits(user: User = Depends(require_roles("patient")), db: Session = Depe
         {"id": visit.id, "visit_datetime": visit.visit_datetime,
          "symptoms": visit.symptoms, "diagnoses": visit.diagnoses,
          "prescriptions": visit.prescriptions,
-         "follow_up_instructions": visit.follow_up_instructions}
+         "follow_up_instructions": visit.follow_up_instructions,
+         "consultation_notes": visit.consultation_notes}
         for visit in visits
     ]

@@ -79,7 +79,7 @@ def build_daily_report(db: Session, clinic_id: int, report_date: date) -> dict:
         "missed_appointments": len([item for item in appointments if item.status == "no_show"]),
         "upcoming_appointments": len([
             item for item in appointments
-            if item.status == "scheduled" and item.scheduled_start >= datetime.utcnow()
+            if item.status == "scheduled" and item.scheduled_start >= datetime.now()
         ]),
         "waitlist_offers_sent": len(offers),
         "successful_waitlist_conversions": len([item for item in offers if item.status == "accepted"]),

@@ -195,6 +195,7 @@ def create_session_response(
     return SessionResponse(
         user_id=user.id,
         full_name=user.full_name,
+        clinic_name=user.clinic.name,
         role=user.role,
         clinic_id=user.clinic_id,
         expires_in=access_ttl,
@@ -377,6 +378,7 @@ def me(user: User = Depends(get_current_user)):
         "id": user.id,
         "full_name": user.full_name,
         "email": user.email,
+        "clinic_name": user.clinic.name,
         "role": user.role,
         "clinic_id": user.clinic_id,
     }

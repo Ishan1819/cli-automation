@@ -26,6 +26,12 @@ Redis token-store implementation and configuration are retained but are not used
 these session routes. These stateless sessions cannot be revoked server-side before
 their tokens expire; sign-out clears the browser cookies.
 
+Patient bookings use 30-minute appointments with start times every 15 minutes
+between 08:00 and 18:00. `GET /api/v1/appointments/availability` returns only
+availability for a selected doctor and day. The patient queue endpoint reports a
+schedule-based token order and estimated wait; it does not expose other patients'
+details or replace in-clinic check-in.
+
 For Gmail SMTP, use a Google App Password (with 2-Step Verification enabled), not your
 regular Gmail password. `EMAIL_FROM` should be the authenticated Gmail address or a
 verified send-as alias. Returning patients request a code with their email alone.

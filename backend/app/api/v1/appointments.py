@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
@@ -7,7 +7,15 @@ from app.database.connection import get_db
 from app.models.clinic import User
 from app.models.clinic_management import Appointment, Patient, Reminder
 from app.schemas.clinic_management import AppointmentCreate, AppointmentReschedule
-from app.services.appointment_service import ensure_doctor, ensure_patient, validate_slot
+from app.services.appointment_service import (
+    CLINIC_CLOSE_TIME,
+    CLINIC_OPEN_TIME,
+    DEFAULT_APPOINTMENT_DURATION_MINUTES,
+    SLOT_INTERVAL_MINUTES,
+    ensure_doctor,
+    ensure_patient,
+    validate_slot,
+)
 
 
 router = APIRouter(prefix="/appointments", tags=["Appointments"])
@@ -38,6 +46,111 @@ def patient_profile(db: Session, user: User) -> Patient:
     return patient
 
 
+@router.get("/availability")
+def appointment_availability(
+    doctor_id: int,
+    appointment_date: date = Query(..., alias="date"),
+    user: User = Depends(require_roles("doctor", "patient")),
+    db: Session = Depends(get_db),
+):
+    ensure_doctor(db, user.clinic_id, doctor_id)
+    day_start = datetime.combine(appointment_date, CLINIC_OPEN_TIME)
+    day_end = datetime.combine(appointment_date, CLINIC_CLOSE_TIME)
+    appointments = db.scalars(
+        select(Appointment).where(
+            and_(
+                Appointment.clinic_id == user.clinic_id,
+                Appointment.doctor_id == doctor_id,
+                Appointment.status.in_(["scheduled", "completed"]),
+                Appointment.scheduled_start < day_end,
+                Appointment.scheduled_end > day_start,
+            )
+        )
+    ).all()
+    now = datetime.now()
+    duration = DEFAULT_APPOINTMENT_DURATION_MINUTES
+    last_start_offset = int((day_end - day_start).total_seconds() // 60) - duration
+    slots = []
+    for offset in range(0, last_start_offset + 1, SLOT_INTERVAL_MINUTES):
+        slot_start = day_start + timedelta(minutes=offset)
+        slot_end = slot_start + timedelta(minutes=duration)
+        occupied = any(
+            appointment.scheduled_start < slot_end
+            and appointment.scheduled_end > slot_start
+            for appointment in appointments
+        )
+        slots.append({
+            "start": slot_start.isoformat(),
+            "available": slot_start >= now and not occupied,
+        })
+    return {
+        "doctor_id": doctor_id,
+        "date": appointment_date.isoformat(),
+        "interval_minutes": SLOT_INTERVAL_MINUTES,
+        "duration_minutes": duration,
+        "slots": slots,
+    }
+
+
+@router.get("/queue")
+def patient_queue(user: User = Depends(require_roles("patient")), db: Session = Depends(get_db)):
+    patient = patient_profile(db, user)
+    now = datetime.now()
+    day_start = datetime.combine(now.date(), time.min)
+    day_end = day_start + timedelta(days=1)
+    day_appointments = db.scalars(
+        select(Appointment).where(
+            and_(
+                Appointment.clinic_id == user.clinic_id,
+                Appointment.scheduled_start >= day_start,
+                Appointment.scheduled_start < day_end,
+                Appointment.status.in_(["scheduled", "completed"]),
+            )
+        ).order_by(Appointment.doctor_id, Appointment.scheduled_start, Appointment.id)
+    ).all()
+    patient_appointments = [
+        item for item in day_appointments
+        if item.patient_id == patient.id and item.status == "scheduled"
+    ]
+    entries = []
+    for appointment in patient_appointments:
+        doctor_appointments = [
+            item for item in day_appointments if item.doctor_id == appointment.doctor_id
+        ]
+        token_number = next(
+            index for index, item in enumerate(doctor_appointments, start=1)
+            if item.id == appointment.id
+        )
+        ahead = [
+            item for item in doctor_appointments
+            if item.status == "scheduled"
+            and item.scheduled_start < appointment.scheduled_start
+            and item.scheduled_end > now
+        ]
+        cursor = now
+        for earlier in ahead:
+            cursor = max(cursor, earlier.scheduled_start, earlier.scheduled_end)
+        cursor = max(cursor, appointment.scheduled_start)
+        doctor = db.get(User, appointment.doctor_id)
+        if now < appointment.scheduled_start:
+            queue_status = "upcoming"
+        elif now <= appointment.scheduled_end:
+            queue_status = "in_progress"
+        else:
+            queue_status = "awaiting_clinic_update"
+        entries.append({
+            "appointment_id": appointment.id,
+            "doctor_name": doctor.full_name if doctor else "Clinic doctor",
+            "scheduled_start": appointment.scheduled_start.isoformat(),
+            "token_number": token_number,
+            "position": len(ahead) + 1,
+            "patients_ahead": len(ahead),
+            "estimated_wait_minutes": max(0, int((cursor - now).total_seconds() // 60)),
+            "status": queue_status,
+        })
+    return {"checked_at": now.isoformat(), "entries": entries}
+
+
 @router.get("/")
 def list_appointments(
     scope: str = Query(default="all"),
@@ -49,7 +162,7 @@ def list_appointments(
         patient = patient_profile(db, user)
         query = query.where(Appointment.patient_id == patient.id)
     elif scope == "today":
-        today = datetime.utcnow().date()
+        today = datetime.now().date()
         query = query.where(
             Appointment.scheduled_start >= datetime.combine(today, datetime.min.time()),
             Appointment.scheduled_start < datetime.combine(today, datetime.max.time()),

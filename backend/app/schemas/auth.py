@@ -39,6 +39,7 @@ class RefreshTokenRequest(BaseModel):
 class SessionResponse(BaseModel):
     user_id: int
     full_name: str
+    clinic_name: str
     role: str
     clinic_id: int
     expires_in: int
