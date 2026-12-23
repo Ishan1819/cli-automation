@@ -1,0 +1,35 @@
+# Clinic Automation Backend
+
+FastAPI, SQLAlchemy, SQLite, JWT and RBAC foundation.
+
+```powershell
+cd backend
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+# Configure Gmail App Password in SMTP_PASSWORD and set SMTP_USERNAME / EMAIL_FROM
+uvicorn app.main:app --reload --port 8001
+```
+
+Patients use email one-time codes at the frontend root; clinician password sign-in and
+registration are available at `/doctor`.
+To test SMTP independently, run `python test_smtp.py` from the backend directory.
+
+Patient authentication has three OTP operations: `POST /api/v1/auth/patient/login`
+(email only), `POST /api/v1/auth/patient/signup` (name and email), and
+`POST /api/v1/auth/patient/verify-otp` (email and code). Doctors use the separate
+`/api/v1/auth/doctor/login` and `/api/v1/auth/doctor/register` operations. Successful
+sign-in stores signed access and refresh tokens in HttpOnly browser cookies; refreshes
+use `POST /api/v1/auth/refresh`. Authentication does not currently require Redis; the
+Redis token-store implementation and configuration are retained but are not used by
+these session routes. These stateless sessions cannot be revoked server-side before
+their tokens expire; sign-out clears the browser cookies.
+
+For Gmail SMTP, use a Google App Password (with 2-Step Verification enabled), not your
+regular Gmail password. `EMAIL_FROM` should be the authenticated Gmail address or a
+verified send-as alias. Returning patients request a code with their email alone.
+First-time patients also provide their name; the backend assigns them to the clinic
+configured by `DEFAULT_PATIENT_CLINIC_NAME` (default: `Test`). If a request returns successfully but no
+message arrives, check Spam/Promotions; SMTP delivery errors are logged by error type
+and SMTP response code without logging the recipient or verification code.

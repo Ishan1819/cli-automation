@@ -1,0 +1,13 @@
+.env
+*.db
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+build/
+backend/app/mcp_servers/clinic_integrations/google_calendar_token.json
+backend/app/mcp_servers/clinic_integrations/credentials*.json
+backend/credentials/credentials.json
+backend/credentials/token.json
+

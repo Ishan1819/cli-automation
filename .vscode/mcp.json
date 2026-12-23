@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "clinic-integrations": {
+      "type": "stdio",
+      "command": "${workspaceFolder}/backend/.venv/Scripts/python.exe",
+      "args": [
+        "${workspaceFolder}/backend/app/mcp_servers/clinic_integrations/server.py"
+      ],
+      "cwd": "${workspaceFolder}/backend/app/mcp_servers/clinic_integrations"
+    }
+  }
+}
