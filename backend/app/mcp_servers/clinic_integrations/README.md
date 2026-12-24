@@ -24,12 +24,10 @@ Copy `.env.example` to `.env` and configure:
   - `SMTP_USERNAME`
   - `SMTP_PASSWORD`
   - `EMAIL_FROM`
-- Google OAuth desktop credentials:
-  - `GOOGLE_CALENDAR_CREDENTIALS_FILE`
-  - `GOOGLE_CALENDAR_TOKEN_FILE`
-  - `GOOGLE_CALENDAR_TIMEZONE`
-
-Create a Google Cloud OAuth desktop client, enable the Google Calendar API, and download its credentials JSON.
+Google Calendar tools use the clinic account connected from the doctor dashboard.
+Configure the Web application OAuth client and encryption key in the backend `.env`,
+then connect Google Calendar in the dashboard. No separate credentials JSON or
+token file is used by this server.
 
 ## Run over stdio
 
@@ -51,4 +49,7 @@ python app\mcp_servers\clinic_integrations\server.py
 
 The MCP endpoint is `http://127.0.0.1:8011/mcp`.
 
-The LangGraph appointment agent uses the Calendar free/busy MCP tool. The reminder agent and Celery reminder delivery use Gmail MCP tools. Calendar create/update/delete tools remain available through MCP for explicit, authorized workflows; appointment writes remain deterministic in the clinic API.
+The LangGraph appointment agent uses the Calendar availability MCP tool. The
+reminder agent and Celery reminder delivery use Gmail MCP tools. Calendar
+create/update/delete tools use the same connected clinic account as appointment
+synchronization; appointment writes remain deterministic in the clinic API.

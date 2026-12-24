@@ -6,7 +6,7 @@ from app.core.permissions import require_roles
 from app.database.connection import get_db
 from app.models.clinic import User
 from app.models.clinic_management import Appointment, Patient, PatientVisit
-from app.schemas.clinic_management import VisitCreate
+from app.schemas.clinic_management import VisitCreate, VisitUpdate
 
 
 router = APIRouter(prefix="/visits", tags=["Patient Visits"])
@@ -20,7 +20,12 @@ def create_visit(payload: VisitCreate, user: User = Depends(require_roles("docto
         raise HTTPException(status_code=404, detail="Patient not found")
     if payload.appointment_id:
         appointment = db.get(Appointment, payload.appointment_id)
-        if not appointment or appointment.clinic_id != user.clinic_id or appointment.patient_id != patient.id:
+        if (
+            not appointment
+            or appointment.clinic_id != user.clinic_id
+            or appointment.patient_id != patient.id
+            or appointment.doctor_id != user.id
+        ):
             raise HTTPException(status_code=404, detail="Appointment not found")
     visit = PatientVisit(
         clinic_id=user.clinic_id,
@@ -29,6 +34,7 @@ def create_visit(payload: VisitCreate, user: User = Depends(require_roles("docto
         appointment_id=payload.appointment_id,
         created_by_id=user.id,
         visit_datetime=payload.visit_datetime or datetime.utcnow(),
+        title=payload.title.strip(),
         symptoms=payload.symptoms,
         diagnoses=payload.diagnoses,
         prescriptions=payload.prescriptions,
@@ -48,9 +54,41 @@ def create_visit(payload: VisitCreate, user: User = Depends(require_roles("docto
                 db.commit()
     return {
         "id": visit.id, "patient_id": visit.patient_id,
-        "visit_datetime": visit.visit_datetime, "diagnoses": visit.diagnoses,
+        "appointment_id": visit.appointment_id,
+        "visit_datetime": visit.visit_datetime,
+        "title": visit.title,
+        "symptoms": visit.symptoms,
+        "diagnoses": visit.diagnoses,
         "prescriptions": visit.prescriptions,
         "follow_up_instructions": visit.follow_up_instructions,
+        "consultation_notes": visit.consultation_notes,
+    }
+
+
+@router.put("/{visit_id}")
+def update_visit(
+    visit_id: int,
+    payload: VisitUpdate,
+    user: User = Depends(require_roles("doctor")),
+    db: Session = Depends(get_db),
+):
+    visit = db.get(PatientVisit, visit_id)
+    if not visit or visit.clinic_id != user.clinic_id or visit.doctor_id != user.id:
+        raise HTTPException(status_code=404, detail="Visit not found")
+    visit.title = payload.title.strip()
+    visit.consultation_notes = payload.consultation_notes
+    db.commit()
+    db.refresh(visit)
+    return {
+        "id": visit.id, "patient_id": visit.patient_id,
+        "appointment_id": visit.appointment_id,
+        "visit_datetime": visit.visit_datetime,
+        "title": visit.title,
+        "symptoms": visit.symptoms,
+        "diagnoses": visit.diagnoses,
+        "prescriptions": visit.prescriptions,
+        "follow_up_instructions": visit.follow_up_instructions,
+        "consultation_notes": visit.consultation_notes,
     }
 
 
@@ -69,6 +107,7 @@ def my_visits(user: User = Depends(require_roles("patient")), db: Session = Depe
     ).all()
     return [
         {"id": visit.id, "visit_datetime": visit.visit_datetime,
+         "title": visit.title,
          "symptoms": visit.symptoms, "diagnoses": visit.diagnoses,
          "prescriptions": visit.prescriptions,
          "follow_up_instructions": visit.follow_up_instructions,

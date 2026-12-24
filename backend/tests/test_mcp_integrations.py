@@ -36,6 +36,84 @@ def test_gmail_tool_requires_credentials():
             raise AssertionError("Expected missing SMTP credentials to raise")
 
 
+def test_calendar_service_uses_dashboard_connection(monkeypatch):
+    connection = object()
+    expected_service = object()
+
+    class QueryResult:
+        def all(self):
+            return [connection]
+
+    class FakeDatabase:
+        closed = False
+
+        def scalars(self, _query):
+            return QueryResult()
+
+        def close(self):
+            self.closed = True
+
+    db = FakeDatabase()
+    monkeypatch.setattr(server, "SessionLocal", lambda: db)
+    monkeypatch.setattr(
+        server,
+        "build_calendar_service",
+        lambda session, saved_connection: (
+            expected_service
+            if session is db and saved_connection is connection
+            else None
+        ),
+    )
+
+    assert server._calendar_service() is expected_service
+    assert db.closed
+
+
+def test_calendar_availability_uses_events_scope(monkeypatch):
+    class FakeRequest:
+        def execute(self):
+            return {
+                "items": [
+                    {
+                        "start": {"dateTime": "2026-12-24T09:00:00+05:30"},
+                        "end": {"dateTime": "2026-12-24T09:30:00+05:30"},
+                    },
+                    {
+                        "start": {"dateTime": "2026-12-24T10:00:00+05:30"},
+                        "end": {"dateTime": "2026-12-24T10:30:00+05:30"},
+                        "transparency": "transparent",
+                    },
+                    {
+                        "start": {"dateTime": "2026-12-24T11:00:00+05:30"},
+                        "end": {"dateTime": "2026-12-24T11:30:00+05:30"},
+                        "status": "cancelled",
+                    },
+                ]
+            }
+
+    class FakeEvents:
+        def list(self, **kwargs):
+            assert kwargs["maxResults"] == 2500
+            assert kwargs["singleEvents"] is True
+            return FakeRequest()
+
+    class FakeService:
+        def events(self):
+            return FakeEvents()
+
+    monkeypatch.setattr(server, "_calendar_service", FakeService)
+
+    result = server.google_calendar_free_busy(
+        "2026-12-24T00:00:00Z",
+        "2026-12-25T00:00:00Z",
+    )
+
+    assert result["busy"] == [{
+        "start": {"dateTime": "2026-12-24T09:00:00+05:30"},
+        "end": {"dateTime": "2026-12-24T09:30:00+05:30"},
+    }]
+
+
 def test_appointment_agent_uses_calendar_mcp(monkeypatch):
     calls = []
 

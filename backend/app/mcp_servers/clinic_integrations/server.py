@@ -1,20 +1,27 @@
 import os
 import smtplib
+import sys
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
 from mcp.server.fastmcp import FastMCP
+from sqlalchemy import select
 
 
 SERVER_DIRECTORY = Path(__file__).resolve().parent
+BACKEND_DIRECTORY = SERVER_DIRECTORY.parents[3]
+if str(BACKEND_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIRECTORY))
 load_dotenv(SERVER_DIRECTORY / ".env")
+
+from app.core.config import get_settings
+from app.database.connection import SessionLocal
+from app.models.clinic_management import GoogleCalendarConnection
+from app.services.google_calendar_service import calendar_service as build_calendar_service
+
 
 mcp = FastMCP(
     name="Clinic Integrations",
@@ -26,49 +33,29 @@ mcp = FastMCP(
     ),
 )
 
-CALENDAR_SCOPES = [
-    "https://www.googleapis.com/auth/calendar.events",
-    "https://www.googleapis.com/auth/calendar.freebusy",
-]
-
-
 def _calendar_timezone() -> str:
-    return os.getenv("GOOGLE_CALENDAR_TIMEZONE", "UTC")
-
-
-def _calendar_credentials() -> Credentials:
-    credentials_file = os.getenv("GOOGLE_CALENDAR_CREDENTIALS_FILE", "").strip()
-    token_file = os.getenv("GOOGLE_CALENDAR_TOKEN_FILE", "").strip()
-    if not credentials_file:
-        raise RuntimeError("GOOGLE_CALENDAR_CREDENTIALS_FILE is not configured")
-    if not token_file:
-        raise RuntimeError("GOOGLE_CALENDAR_TOKEN_FILE is not configured")
-
-    credentials = None
-    credentials_path = Path(credentials_file).expanduser()
-    if not credentials_path.is_absolute():
-        credentials_path = SERVER_DIRECTORY / credentials_path
-    token_path = Path(token_file).expanduser()
-    if not token_path.is_absolute():
-        token_path = SERVER_DIRECTORY / token_path
-    if token_path.exists():
-        credentials = Credentials.from_authorized_user_file(str(token_path), CALENDAR_SCOPES)
-
-    if not credentials or not credentials.valid:
-        if credentials and credentials.expired and credentials.refresh_token:
-            credentials.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(credentials_path), scopes=CALENDAR_SCOPES
-            )
-            credentials = flow.run_local_server(port=0)
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(credentials.to_json(), encoding="utf-8")
-    return credentials
+    return get_settings().clinic_timezone
 
 
 def _calendar_service():
-    return build("calendar", "v3", credentials=_calendar_credentials(), cache_discovery=False)
+    db = SessionLocal()
+    try:
+        connections = db.scalars(
+            select(GoogleCalendarConnection).where(
+                GoogleCalendarConnection.status == "connected"
+            )
+        ).all()
+        if not connections:
+            raise RuntimeError(
+                "Connect Google Calendar from the doctor dashboard before using calendar tools."
+            )
+        if len(connections) > 1:
+            raise RuntimeError(
+                "Calendar tools need one connected clinic calendar; multiple clinics are connected."
+            )
+        return build_calendar_service(db, connections[0])
+    finally:
+        db.close()
 
 
 def _parse_datetime(value: str) -> datetime:
@@ -302,14 +289,26 @@ def google_calendar_free_busy(
     start = _parse_datetime(time_min).isoformat()
     end = _parse_datetime(time_max).isoformat()
     service = _calendar_service()
-    result = service.freebusy().query(body={
-        "timeMin": start,
-        "timeMax": end,
-        "items": [{"id": calendar_id}],
-    }).execute()
+    result = service.events().list(
+        calendarId=calendar_id,
+        timeMin=start,
+        timeMax=end,
+        maxResults=2500,
+        singleEvents=True,
+        orderBy="startTime",
+        fields="items(start,end,status,transparency)",
+    ).execute()
+    busy = [
+        {"start": event["start"], "end": event["end"]}
+        for event in result.get("items", [])
+        if event.get("status") != "cancelled"
+        and event.get("transparency") != "transparent"
+        and event.get("start")
+        and event.get("end")
+    ]
     return {
         "calendar_id": calendar_id,
-        "busy": result.get("calendars", {}).get(calendar_id, {}).get("busy", []),
+        "busy": busy,
     }
 
 

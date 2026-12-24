@@ -77,6 +77,7 @@ def get_patient(patient_id: int, user: User = Depends(require_roles("doctor")),
         },
         "visits": [
             {"id": visit.id, "visit_datetime": visit.visit_datetime,
+             "appointment_id": visit.appointment_id, "title": visit.title,
              "symptoms": visit.symptoms, "diagnoses": visit.diagnoses,
              "prescriptions": visit.prescriptions,
              "follow_up_instructions": visit.follow_up_instructions,

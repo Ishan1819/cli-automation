@@ -8,6 +8,7 @@ from app.database.connection import get_db
 from app.models.clinic import User
 from app.models.clinic import Clinic
 from app.models.clinic_management import Appointment, ChatMessage, Patient, PatientVisit
+from app.services.appointment_service import BOOKING_STATUSES
 from app.schemas.chat import ChatRequest
 
 
@@ -27,7 +28,7 @@ def chat(payload: ChatRequest, user: User = Depends(require_roles("patient")),
         select(Appointment).where(
             Appointment.clinic_id == user.clinic_id,
             Appointment.patient_id == patient.id,
-            Appointment.status == "scheduled",
+            Appointment.status.in_(BOOKING_STATUSES),
             Appointment.scheduled_start >= datetime.now(),
         ).order_by(Appointment.scheduled_start.asc())
     ).all()

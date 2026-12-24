@@ -1,9 +1,12 @@
 from datetime import datetime
 from celery.exceptions import Retry
 from sqlalchemy import select
+from app.core.config import get_settings
 from app.database.connection import SessionLocal
 from app.models.clinic import User
 from app.models.clinic_management import Appointment, Patient, Reminder
+from app.services.appointment_service import BOOKING_STATUSES
+from app.services.waitlist_service import expire_pending_offers, notify_waitlist_offer
 from app.services.notification_service import notification_provider
 from app.tasks.celery_app import app
 
@@ -25,7 +28,7 @@ def send_reminder(self, reminder_id: int):
             db.commit()
             return {"status": "failed"}
 
-        if appointment.status != "scheduled":
+        if appointment.status not in BOOKING_STATUSES:
             reminder.status = "cancelled"
             db.commit()
             return {"status": "cancelled"}
@@ -37,9 +40,16 @@ def send_reminder(self, reminder_id: int):
                 if reminder.reminder_type == "appointment_confirmation"
                 else "Appointment reminder"
             )
+            settings = get_settings()
+            hours_before = (
+                settings.reminder_one_hour_before
+                if reminder.reminder_type == "appointment_one_hour_before"
+                else settings.reminder_hours_before
+            )
+            timing = f"in about {hours_before} hour(s)"
             body = (
                 f"Hello {account.full_name},\n\n"
-                f"This is a reminder for your clinic appointment on "
+                f"This is a reminder for your clinic appointment {timing}, on "
                 f"{appointment.scheduled_start.strftime('%Y-%m-%d %H:%M')}.\n"
             )
             notification_provider.send_email(account.email, subject, body)
@@ -75,5 +85,20 @@ def process_due_reminders():
             send_reminder.delay(reminder.id)
             ids.append(reminder.id)
         return {"queued": ids}
+    finally:
+        db.close()
+
+
+@app.task
+def process_expired_waitlist_offers():
+    db = SessionLocal()
+    try:
+        offers = expire_pending_offers(db)
+        db.commit()
+        notification_statuses = [
+            {"offer_id": offer.id, "status": notify_waitlist_offer(db, offer)}
+            for offer in offers
+        ]
+        return {"offers_sent": notification_statuses}
     finally:
         db.close()

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,7 +22,19 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     email_from: str = ""
     reminder_hours_before: int = 24
+    reminder_one_hour_before: int = 1
     reminder_retry_count: int = 3
+    waitlist_offer_window_minutes: int = Field(default=30, gt=0)
+    no_show_grace_period_minutes: int = Field(default=15, ge=0)
+    clinic_breaks: str = ""
+    admin_emails: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = ""
+    google_token_encryption_key: str = ""
+    clinic_location: str = ""
+    clinic_timezone: str = "Asia/Kolkata"
+    frontend_url: str = "http://localhost:3000"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

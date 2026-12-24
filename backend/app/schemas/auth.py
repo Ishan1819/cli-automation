@@ -13,6 +13,12 @@ class DoctorLoginRequest(BaseModel):
     password: str
 
 
+class AdminRegisterRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=128)
+
+
 class PatientLoginRequest(BaseModel):
     email: EmailStr
 

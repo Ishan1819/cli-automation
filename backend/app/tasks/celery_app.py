@@ -8,7 +8,7 @@ app = Celery(
     "clinic_automation",
     broker=broker,
     backend="rpc://",
-    include=["app.tasks.reminder_tasks"],
+    include=["app.tasks.reminder_tasks", "app.tasks.google_calendar_tasks"],
 )
 app.conf.update(
     task_track_started=True,
@@ -21,6 +21,14 @@ app.conf.update(
 app.conf.beat_schedule = {
     "process-due-reminders": {
         "task": "app.tasks.reminder_tasks.process_due_reminders",
+        "schedule": 60.0,
+    },
+    "process-expired-waitlist-offers": {
+        "task": "app.tasks.reminder_tasks.process_expired_waitlist_offers",
+        "schedule": 60.0,
+    },
+    "process-google-calendar-sync": {
+        "task": "app.tasks.google_calendar_tasks.process_pending_calendar_sync",
         "schedule": 60.0,
     },
 }

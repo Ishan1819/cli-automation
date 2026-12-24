@@ -18,6 +18,18 @@ def schedule_appointment_reminders(db: Session, appointment: Appointment) -> Rem
         status="scheduled",
     ))
     db.flush()
+    db.add(Reminder(
+        clinic_id=appointment.clinic_id,
+        patient_id=appointment.patient_id,
+        appointment_id=appointment.id,
+        reminder_type="appointment_one_hour_before",
+        channel="email",
+        scheduled_for=appointment.scheduled_start - timedelta(
+            hours=settings.reminder_one_hour_before
+        ),
+        status="scheduled",
+    ))
+    db.flush()
 
     confirmation_reminder = Reminder(
         clinic_id=appointment.clinic_id,

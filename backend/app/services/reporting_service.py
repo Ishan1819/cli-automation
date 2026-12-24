@@ -7,6 +7,7 @@ from app.models.clinic_management import (
     Patient,
     WaitlistOffer,
 )
+from app.services.appointment_service import BOOKING_STATUSES, OCCUPYING_STATUSES
 
 
 def count_available_slots(db: Session, clinic_id: int, report_date: date) -> int:
@@ -25,7 +26,7 @@ def count_available_slots(db: Session, clinic_id: int, report_date: date) -> int
             select(Appointment).where(
                 Appointment.clinic_id == clinic_id,
                 Appointment.doctor_id == doctor.id,
-                Appointment.status.in_(["scheduled", "completed"]),
+                Appointment.status.in_(OCCUPYING_STATUSES),
                 Appointment.scheduled_start >= start_day,
                 Appointment.scheduled_start < end_day,
             )
@@ -79,7 +80,7 @@ def build_daily_report(db: Session, clinic_id: int, report_date: date) -> dict:
         "missed_appointments": len([item for item in appointments if item.status == "no_show"]),
         "upcoming_appointments": len([
             item for item in appointments
-            if item.status == "scheduled" and item.scheduled_start >= datetime.now()
+            if item.status in BOOKING_STATUSES and item.scheduled_start >= datetime.now()
         ]),
         "waitlist_offers_sent": len(offers),
         "successful_waitlist_conversions": len([item for item in offers if item.status == "accepted"]),

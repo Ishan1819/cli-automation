@@ -26,6 +26,7 @@ from app.models.clinic import Clinic, PatientLoginOTP, User
 from app.models.clinic_management import Patient
 from app.services.clinic_service import get_default_clinic
 from app.schemas.auth import (
+    AdminRegisterRequest,
     DoctorLoginRequest,
     DoctorRegisterRequest,
     PatientLoginRequest,
@@ -38,6 +39,7 @@ from app.schemas.auth import (
 router = APIRouter()
 patient_router = APIRouter(prefix="/auth/patient", tags=["Patient OTP"])
 doctor_router = APIRouter(prefix="/auth/doctor", tags=["Doctor Authentication"])
+admin_router = APIRouter(prefix="/auth/admin", tags=["Administrator Authentication"])
 session_router = APIRouter(prefix="/auth", tags=["Sessions"])
 OTP_REQUEST_MESSAGE = "If the information can be verified, a sign-in code has been sent to your email."
 INVALID_OTP_MESSAGE = "Invalid or expired verification code. Request a new code and use the most recent email."
@@ -284,6 +286,45 @@ def register(payload: DoctorRegisterRequest, response: Response, db: Session = D
     return create_session_response(response, user, auth_method="password")
 
 
+def configured_admin_emails() -> set[str]:
+    return {
+        email.strip().lower()
+        for email in get_settings().admin_emails.split(",")
+        if email.strip()
+    }
+
+
+@admin_router.post("/register", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
+def register_admin(payload: AdminRegisterRequest, response: Response, db: Session = Depends(get_db)):
+    email = str(payload.email).lower()
+    if email not in configured_admin_emails():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This email is not approved for administrator access")
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This email is already registered")
+    clinic = get_default_clinic(db, "Administrator registration is temporarily unavailable.")
+    user = User(
+        clinic_id=clinic.id,
+        email=email,
+        full_name=payload.full_name,
+        password_hash=hash_password(payload.password),
+        role="admin",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return create_session_response(response, user, auth_method="password")
+
+
+@admin_router.post("/login", response_model=SessionResponse)
+def login_admin(payload: DoctorLoginRequest, response: Response, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
+    if not user or not verify_password(payload.password, user.password_hash) or user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email or password")
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
+    return create_session_response(response, user, auth_method="password")
+
+
 @doctor_router.post("/login", response_model=SessionResponse)
 def login(payload: DoctorLoginRequest, response: Response, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
@@ -291,10 +332,10 @@ def login(payload: DoctorLoginRequest, response: Response, db: Session = Depends
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is inactive")
-    if user.role == "patient":
+    if user.role != "doctor":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Patient accounts must sign in with an email verification code.",
+            detail="Use the sign-in page for your account type.",
         )
     return create_session_response(response, user, auth_method="password")
 
@@ -337,9 +378,9 @@ def refresh_session(request: Request, response: Response, db: Session = Depends(
         or not user.is_active
         or user.clinic_id != clinic_id
         or user.role != role
-        or role not in ("doctor", "patient")
+        or role not in ("doctor", "patient", "admin")
         or (role == "patient" and auth_method != "email_otp")
-        or (role == "doctor" and auth_method != "password")
+        or (role in ("doctor", "admin") and auth_method != "password")
     ):
         return invalid_refresh_response()
     return create_session_response(
@@ -371,4 +412,5 @@ def me(user: User = Depends(get_current_user)):
 
 router.include_router(patient_router)
 router.include_router(doctor_router)
+router.include_router(admin_router)
 router.include_router(session_router)
