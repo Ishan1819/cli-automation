@@ -45,6 +45,11 @@ def startup():
                 connection.exec_driver_sql(
                     "ALTER TABLE patient_visits ADD COLUMN follow_up_datetime DATETIME"
                 )
+            user_columns = connection.exec_driver_sql("PRAGMA table_info(users)").all()
+            if user_columns and not any(column[1] == "specialty" for column in user_columns):
+                connection.exec_driver_sql(
+                    "ALTER TABLE users ADD COLUMN specialty VARCHAR(100)"
+                )
             table = connection.exec_driver_sql(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='appointments'"
             ).scalar()

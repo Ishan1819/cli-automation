@@ -1,10 +1,13 @@
+import logging
+import smtplib
 from datetime import date, datetime, time, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 from app.core.permissions import require_roles
 from app.database.connection import get_db
-from app.models.clinic import User
+from app.integrations.email_service import send_email
+from app.models.clinic import Clinic, User
 from app.models.clinic_management import Appointment, Patient, Reminder
 from app.schemas.clinic_management import AppointmentCreate, AppointmentReschedule
 from app.services.appointment_service import (
@@ -19,6 +22,7 @@ from app.services.appointment_service import (
 
 
 router = APIRouter(prefix="/appointments", tags=["Appointments"])
+logger = logging.getLogger(__name__)
 
 
 def serialize(appointment: Appointment, db: Session) -> dict:
@@ -204,9 +208,50 @@ def create_appointment(payload: AppointmentCreate,
         raise HTTPException(status_code=409, detail="This time slot was just reserved")
     db.refresh(appointment)
     from app.services.reminder_service import schedule_appointment_reminders
-    schedule_appointment_reminders(db, appointment)
+    confirmation_reminder = schedule_appointment_reminders(db, appointment)
     db.commit()
-    return serialize(appointment, db)
+
+    patient = db.get(Patient, appointment.patient_id)
+    patient_user = db.get(User, patient.user_id) if patient else None
+    doctor = db.get(User, appointment.doctor_id)
+    clinic = db.get(Clinic, appointment.clinic_id)
+    if not patient_user or not doctor or not clinic:
+        raise HTTPException(status_code=500, detail="Unable to prepare appointment confirmation")
+
+    appointment_time = appointment.scheduled_start.strftime("%A, %B %d, %Y at %I:%M %p")
+    subject = f"Appointment confirmed - {clinic.name}"
+    body = (
+        f"Hello {patient_user.full_name},\n\n"
+        f"Your appointment at {clinic.name} is confirmed.\n"
+        f"Doctor: {doctor.full_name}\n"
+        f"Date and time: {appointment_time}\n"
+        f"Duration: {appointment.duration_minutes} minutes\n\n"
+        "If you need to change your appointment, please contact the clinic."
+    )
+    try:
+        send_email(patient_user.email, subject, body)
+        confirmation_reminder.status = "sent"
+        confirmation_reminder.attempts = 1
+        confirmation_reminder.sent_at = datetime.utcnow()
+        confirmation_reminder.last_error = None
+        db.commit()
+        email_status = "sent"
+    except (RuntimeError, smtplib.SMTPException, OSError) as exc:
+        confirmation_reminder.attempts = 1
+        confirmation_reminder.last_error = type(exc).__name__
+        db.commit()
+        logger.error(
+            "Appointment confirmation email delivery failed "
+            "(appointment_id=%s, error_type=%s, smtp_code=%s)",
+            appointment.id,
+            type(exc).__name__,
+            getattr(exc, "smtp_code", None),
+        )
+        email_status = "pending_retry"
+
+    response = serialize(appointment, db)
+    response["confirmation_email_status"] = email_status
+    return response
 
 
 @router.patch("/{appointment_id}/reschedule")

@@ -298,14 +298,16 @@ function PatientConsole() {
       return;
     }
     try {
-      await api.post("/appointments/", {
+      const { data } = await api.post("/appointments/", {
         patient_id: 0,
         doctor_id: Number(doctorId),
         scheduled_start: chosenSlot.start,
         duration_minutes: slotDuration,
         reason: bookingReason.trim() || undefined,
       });
-      setBookingNotice("Your appointment is confirmed.");
+      setBookingNotice(data.confirmation_email_status === "sent"
+        ? "Your appointment is confirmed. A confirmation email has been sent."
+        : "Your appointment is confirmed, but the email could not be sent yet. Please contact the clinic if it does not arrive.");
       setBookingReason("");
       setSelectedSlot("");
       setAvailabilityVersion((version) => version + 1);
@@ -403,7 +405,7 @@ function PatientConsole() {
               <div className="console-clinic-mark"><HeartPulse size={22} /></div>
               <div className="console-clinic-copy">
                 <span>YOUR CLINIC</span>
-                <h3>{user?.clinic_name || "Aetheris Health"}</h3>
+                <h3>Aetheris Health</h3>
                 <p>Patient appointments, clinical records, and follow-up support in one place.</p>
               </div>
               <div className="console-clinic-hours">
@@ -437,7 +439,7 @@ function PatientConsole() {
                 {doctors.map((doctor) => (
                   <article className="console-doctor-card" key={doctor.id}>
                     <span className="console-doctor-avatar"><Stethoscope size={19} /></span>
-                    <div><h3>{doctor.full_name}</h3><p>Clinic physician</p></div>
+                    <div><h3>{doctor.full_name}</h3><p>{doctor.specialty || "Specialty not listed"}</p></div>
                     <button
                       type="button"
                       aria-label={`Book with ${doctor.full_name}`}
@@ -513,7 +515,11 @@ function PatientConsole() {
                   Doctor
                   <select value={doctorId} onChange={(event) => setDoctorId(event.target.value)} required>
                     <option value="" disabled>Select a doctor</option>
-                    {doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.full_name}</option>)}
+                    {doctors.map((doctor) => (
+                      <option key={doctor.id} value={doctor.id}>
+                        {doctor.specialty ? `${doctor.full_name} — ${doctor.specialty}` : doctor.full_name}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 {availabilityError && <p className="console-error" role="alert">{availabilityError}</p>}
@@ -704,7 +710,11 @@ function PatientConsole() {
                 <label className="console-field-label">Preferred doctor
                   <select value={waitlistDoctorId} onChange={(event) => setWaitlistDoctorId(event.target.value)}>
                     <option value="">Any available doctor</option>
-                    {doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.full_name}</option>)}
+                    {doctors.map((doctor) => (
+                      <option key={doctor.id} value={doctor.id}>
+                        {doctor.specialty ? `${doctor.full_name} — ${doctor.specialty}` : doctor.full_name}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <label className="console-field-label">Visit duration

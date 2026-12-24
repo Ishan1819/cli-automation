@@ -8,11 +8,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from consolidate_clinics import merge_clinic_records
 from app.core.security import create_access_token, hash_password
 from app.database.connection import Base, get_db
 from app.main import app
 from app.models.clinic import Clinic, User
-from app.models.clinic_management import Appointment, Patient
+from app.models.clinic_management import Appointment, Patient, Reminder
 
 
 @pytest.fixture
@@ -39,6 +40,10 @@ def otp_client(monkeypatch):
     monkeypatch.setattr("app.core.token_store.get_redis_client", redis_must_not_be_used)
     monkeypatch.setattr(
         "app.api.v1.auth.send_email",
+        lambda recipient, subject, body: sent_emails.append((recipient, subject, body)),
+    )
+    monkeypatch.setattr(
+        "app.api.v1.appointments.send_email",
         lambda recipient, subject, body: sent_emails.append((recipient, subject, body)),
     )
     app.dependency_overrides[get_db] = override_get_db
@@ -208,20 +213,35 @@ def test_patient_signup_rejects_existing_doctor_email(otp_client):
 
 
 def test_doctor_password_auth_uses_separate_routes_and_cookie_session(otp_client):
-    client, _test_session, _clinic_id, _sent_emails = otp_client
+    client, test_session, clinic_id, _sent_emails = otp_client
+    with test_session() as db:
+        patient_user = User(
+            clinic_id=clinic_id,
+            email="patient@example.com",
+            full_name="Existing Patient",
+            password_hash=hash_password("OldPassword123"),
+            role="patient",
+        )
+        db.add(patient_user)
+        db.flush()
+        patient_user_id = patient_user.id
+        db.commit()
     registration = client.post(
         "/api/v1/auth/doctor/register",
         json={
-            "clinic": {"name": "Doctor Clinic", "slug": "doctor-clinic"},
             "full_name": "Dr. Example",
+            "specialty": "Dentist",
             "email": "doctor@example.com",
             "password": "SecurePassword123",
         },
     )
     assert registration.status_code == 201
     assert registration.json()["role"] == "doctor"
+    assert registration.json()["clinic_id"] == clinic_id
     assert client.cookies.get("clinic_access_token")
     assert client.cookies.get("clinic_refresh_token")
+    with test_session() as db:
+        assert db.query(Clinic).count() == 1
 
     login = client.post(
         "/api/v1/auth/doctor/login",
@@ -230,8 +250,46 @@ def test_doctor_password_auth_uses_separate_routes_and_cookie_session(otp_client
     assert login.status_code == 200
     assert login.json()["role"] == "doctor"
     assert "access_token" not in login.json()
+    patient_token = create_access_token(
+        str(patient_user_id),
+        clinic_id,
+        "patient",
+        auth_method="email_otp",
+    )
+    client.cookies.set("clinic_access_token", patient_token, path="/api/v1")
+    visible_doctors = client.get("/api/v1/doctors/")
+    assert visible_doctors.status_code == 200
+    assert visible_doctors.json() == [{
+        "id": registration.json()["user_id"],
+        "full_name": "Dr. Example",
+        "email": "doctor@example.com",
+        "specialty": "Dentist",
+    }]
     assert client.post("/api/v1/auth/register", json={}).status_code == 404
     assert client.post("/api/v1/auth/login", json={}).status_code == 404
+
+
+def test_clinic_consolidation_moves_existing_doctors_to_the_default_clinic(otp_client):
+    _client, test_session, clinic_id, _sent_emails = otp_client
+    with test_session() as db:
+        other_clinic = Clinic(name="Clinic1", slug="clinic1")
+        db.add(other_clinic)
+        db.flush()
+        doctor = User(
+            clinic_id=other_clinic.id,
+            email="doctor@example.com",
+            full_name="Dr. Example",
+            password_hash=hash_password("SecurePassword123"),
+            role="doctor",
+        )
+        db.add(doctor)
+        db.flush()
+        doctor_id = doctor.id
+
+        merge_clinic_records(db, clinic_id)
+
+        assert db.query(Clinic).count() == 1
+        assert db.get(User, doctor_id).clinic_id == clinic_id
 
 
 def test_refresh_uses_cookie_session_without_redis(otp_client):
@@ -288,7 +346,7 @@ def test_logout_clears_session_cookies(otp_client):
 
 
 def test_appointment_availability_uses_fifteen_minute_slots_and_marks_conflicts(otp_client):
-    client, test_session, clinic_id, _sent_emails = otp_client
+    client, test_session, clinic_id, sent_emails = otp_client
     appointment_date = datetime.now().date() + timedelta(days=2)
     with test_session() as db:
         patient_user = User(
@@ -360,6 +418,80 @@ def test_appointment_availability_uses_fifteen_minute_slots_and_marks_conflicts(
     )
     assert booking.status_code == 201
     assert booking.json()["scheduled_start"].startswith(appointment_date.isoformat())
+    assert booking.json()["confirmation_email_status"] == "sent"
+    assert sent_emails == [(
+        "patient@example.com",
+        "Appointment confirmed - Test",
+        "Hello Existing Patient,\n\n"
+        "Your appointment at Test is confirmed.\n"
+        "Doctor: Dr. Example\n"
+        f"Date and time: {datetime.combine(appointment_date, time(9, 30)).strftime('%A, %B %d, %Y at %I:%M %p')}\n"
+        "Duration: 30 minutes\n\n"
+        "If you need to change your appointment, please contact the clinic.",
+    )]
+    with test_session() as db:
+        confirmation = db.query(Reminder).filter_by(
+            appointment_id=booking.json()["id"],
+            reminder_type="appointment_confirmation",
+        ).one()
+        assert confirmation.status == "sent"
+
+
+def test_appointment_is_booked_when_confirmation_email_fails(otp_client, monkeypatch, caplog):
+    client, test_session, clinic_id, _sent_emails = otp_client
+    appointment_date = datetime.now().date() + timedelta(days=2)
+    with test_session() as db:
+        patient_user = User(
+            clinic_id=clinic_id,
+            email="patient@example.com",
+            full_name="Existing Patient",
+            password_hash=hash_password("OldPassword123"),
+            role="patient",
+        )
+        doctor = User(
+            clinic_id=clinic_id,
+            email="doctor@example.com",
+            full_name="Dr. Example",
+            password_hash=hash_password("SecurePassword123"),
+            role="doctor",
+        )
+        db.add_all([patient_user, doctor])
+        db.flush()
+        patient = Patient(clinic_id=clinic_id, user_id=patient_user.id)
+        db.add(patient)
+        patient_user_id = patient_user.id
+        doctor_id = doctor.id
+        db.commit()
+    token = create_access_token(str(patient_user_id), clinic_id, "patient", auth_method="email_otp")
+    client.cookies.set("clinic_access_token", token, path="/api/v1")
+
+    def reject_email(*_args):
+        raise smtplib.SMTPAuthenticationError(535, b"Authentication failed")
+
+    monkeypatch.setattr("app.api.v1.appointments.send_email", reject_email)
+    caplog.set_level("ERROR", logger="app.api.v1.appointments")
+
+    response = client.post(
+        "/api/v1/appointments/",
+        json={
+            "patient_id": 0,
+            "doctor_id": doctor_id,
+            "scheduled_start": f"{appointment_date.isoformat()}T10:00:00",
+            "duration_minutes": 30,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["confirmation_email_status"] == "pending_retry"
+    assert "error_type=SMTPAuthenticationError" in caplog.text
+    assert "patient@example.com" not in caplog.text
+    with test_session() as db:
+        confirmation = db.query(Reminder).filter_by(
+            appointment_id=response.json()["id"],
+            reminder_type="appointment_confirmation",
+        ).one()
+        assert confirmation.status == "scheduled"
+        assert confirmation.last_error == "SMTPAuthenticationError"
 
 
 def test_patient_queue_returns_appointment_token_without_other_patient_details(otp_client):

@@ -1,14 +1,9 @@
 from pydantic import BaseModel, EmailStr, Field
 
 
-class ClinicCreate(BaseModel):
-    name: str = Field(min_length=2, max_length=200)
-    slug: str = Field(min_length=2, max_length=100, pattern=r"^[a-z0-9-]+$")
-
-
 class DoctorRegisterRequest(BaseModel):
-    clinic: ClinicCreate
     full_name: str = Field(min_length=2, max_length=200)
+    specialty: str | None = Field(default=None, max_length=100)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
 

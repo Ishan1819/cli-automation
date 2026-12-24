@@ -19,4 +19,12 @@ def list_doctors(user: User = Depends(require_roles("doctor", "patient")),
             User.is_active == True,
         )
     ).all()
-    return [{"id": doctor.id, "full_name": doctor.full_name, "email": doctor.email} for doctor in doctors]
+    return [
+        {
+            "id": doctor.id,
+            "full_name": doctor.full_name,
+            "email": doctor.email,
+            "specialty": doctor.specialty,
+        }
+        for doctor in doctors
+    ]

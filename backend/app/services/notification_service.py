@@ -1,4 +1,4 @@
-from app.integrations.mcp_client import call_mcp_tool
+from app.integrations.email_service import send_email as send_smtp_email
 
 
 class NotificationProvider:
@@ -8,10 +8,7 @@ class NotificationProvider:
 
 class EmailNotificationProvider(NotificationProvider):
     def send_email(self, to_email: str, subject: str, body: str) -> None:
-        call_mcp_tool(
-            "gmail_send_email",
-            {"to_email": to_email, "subject": subject, "body": body},
-        )
+        send_smtp_email(to_email, subject, body)
 
 
 notification_provider = EmailNotificationProvider()

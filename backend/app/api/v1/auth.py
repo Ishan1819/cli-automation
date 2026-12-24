@@ -24,6 +24,7 @@ from app.database.connection import get_db
 from app.integrations.email_service import send_email
 from app.models.clinic import Clinic, PatientLoginOTP, User
 from app.models.clinic_management import Patient
+from app.services.clinic_service import get_default_clinic
 from app.schemas.auth import (
     DoctorLoginRequest,
     DoctorRegisterRequest,
@@ -78,23 +79,10 @@ def request_patient_otp(email: str, requested_name: str | None, db: Session):
     else:
         if not full_name:
             return {"message": OTP_REQUEST_MESSAGE}
-        default_clinic_name = get_settings().default_patient_clinic_name
-        matching_clinics = db.scalars(
-            select(Clinic).where(
-                Clinic.name == default_clinic_name,
-                Clinic.is_active.is_(True),
-            ).limit(2)
-        ).all()
-        if len(matching_clinics) != 1:
-            logger.error(
-                "Default patient clinic is missing or ambiguous (match_count=%s)",
-                len(matching_clinics),
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="New patient access is temporarily unavailable.",
-            )
-        clinic_id = matching_clinics[0].id
+        clinic_id = get_default_clinic(
+            db,
+            "New patient access is temporarily unavailable.",
+        ).id
 
     recent_otp = db.scalar(
         select(PatientLoginOTP)
@@ -278,18 +266,15 @@ def verify_patient_otp(
 
 @doctor_router.post("/register", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: DoctorRegisterRequest, response: Response, db: Session = Depends(get_db)):
-    if db.scalar(select(Clinic).where(Clinic.slug == payload.clinic.slug)):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Clinic slug already exists")
     if db.scalar(select(User).where(User.email == str(payload.email).lower())):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
-    clinic = Clinic(name=payload.clinic.name, slug=payload.clinic.slug)
-    db.add(clinic)
-    db.flush()
+    clinic = get_default_clinic(db, "Doctor registration is temporarily unavailable.")
     user = User(
         clinic_id=clinic.id,
         email=str(payload.email).lower(),
         full_name=payload.full_name,
+        specialty=payload.specialty.strip() if payload.specialty else None,
         password_hash=hash_password(payload.password),
         role="doctor",
     )

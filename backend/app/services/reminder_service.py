@@ -5,7 +5,7 @@ from app.models.clinic_management import Appointment, Reminder
 from app.tasks.celery_app import app
 
 
-def schedule_appointment_reminders(db: Session, appointment: Appointment) -> None:
+def schedule_appointment_reminders(db: Session, appointment: Appointment) -> Reminder:
     settings = get_settings()
     scheduled_for = appointment.scheduled_start - timedelta(hours=settings.reminder_hours_before)
     db.add(Reminder(
@@ -19,16 +19,18 @@ def schedule_appointment_reminders(db: Session, appointment: Appointment) -> Non
     ))
     db.flush()
 
-    db.add(Reminder(
+    confirmation_reminder = Reminder(
         clinic_id=appointment.clinic_id,
         patient_id=appointment.patient_id,
         appointment_id=appointment.id,
         reminder_type="appointment_confirmation",
         channel="email",
-        scheduled_for=datetime.utcnow(),
+        scheduled_for=datetime.utcnow() + timedelta(minutes=5),
         status="scheduled",
-    ))
+    )
+    db.add(confirmation_reminder)
     db.flush()
+    return confirmation_reminder
 
 
 def schedule_follow_up_reminder(db: Session, appointment: Appointment,

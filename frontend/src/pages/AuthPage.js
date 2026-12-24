@@ -8,7 +8,7 @@ export default function AuthPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const mode = searchParams.get("mode") === "register" ? "register" : "login";
-  const [form, setForm] = useState({ email: "", password: "", full_name: "", clinic_name: "", clinic_slug: "" });
+  const [form, setForm] = useState({ email: "", password: "", full_name: "", specialty: "" });
   const [error, setError] = useState("");
 
   if (user?.role === "doctor") return <Navigate to="/doctor" replace />;
@@ -22,8 +22,8 @@ export default function AuthPage() {
         session = await login(form.email, form.password);
       } else {
         session = await register({
-          clinic: { name: form.clinic_name, slug: form.clinic_slug },
           full_name: form.full_name,
+          specialty: form.specialty,
           email: form.email,
           password: form.password,
         });
@@ -60,22 +60,21 @@ export default function AuthPage() {
         <Link className="auth-back" to="/"><ArrowLeft size={16} /> Back to home</Link>
         <form onSubmit={submit} className="auth-form">
           <p className="auth-kicker">CLINICIAN ACCESS</p>
-          <h2>{mode === "login" ? "Welcome back." : "Set up your clinic."}</h2>
-          <p className="auth-intro">{mode === "login" ? "Sign in to your clinician workspace." : "Create a clinician account for your practice."}</p>
+          <h2>{mode === "login" ? "Welcome back." : "Create your account."}</h2>
+          <p className="auth-intro">{mode === "login" ? "Sign in to your clinician workspace." : "Register with your name, email, and password."}</p>
 
           {error && <p className="auth-error" role="alert">{error}</p>}
           {mode === "register" && (
             <>
-              <label className="auth-label">Clinic name<input className="auth-input" value={form.clinic_name} onChange={set("clinic_name")} required autoComplete="organization" /></label>
-              <label className="auth-label">Clinic slug<input className="auth-input" value={form.clinic_slug} onChange={set("clinic_slug")} placeholder="e.g. downtown-clinic" required /></label>
               <label className="auth-label">Your name<input className="auth-input" value={form.full_name} onChange={set("full_name")} required autoComplete="name" /></label>
+              <label className="auth-label">Specialty<input className="auth-input" value={form.specialty} onChange={set("specialty")} required autoComplete="organization-title" /></label>
             </>
           )}
           <label className="auth-label">Email address<input type="email" className="auth-input" value={form.email} onChange={set("email")} required autoComplete="email" /></label>
           <label className="auth-label">Password<input type="password" className="auth-input" value={form.password} onChange={set("password")} required autoComplete={mode === "login" ? "current-password" : "new-password"} /></label>
           <button className="auth-submit">{mode === "login" ? "Sign in" : "Create clinician account"}<ArrowRight size={16} /></button>
           <p className="auth-switch-prompt">
-            {mode === "login" ? "New clinician or clinic?" : "Already have an account?"}
+            {mode === "login" ? "New clinician?" : "Already have an account?"}
             <button type="button" onClick={() => setMode(mode === "login" ? "register" : "login")}>
               {mode === "login" ? "Create an account" : "Sign in"}
             </button>
