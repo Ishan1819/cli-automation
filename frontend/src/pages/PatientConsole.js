@@ -7,7 +7,6 @@ import {
   FileText,
   HeartPulse,
   MessageCircle,
-  RefreshCw,
   Stethoscope,
   UsersRound,
 } from "lucide-react";
@@ -188,7 +187,7 @@ function PatientConsole() {
   });
   const [slots, setSlots] = useState([]);
   const [selectedSlot, setSelectedSlot] = useState("");
-  const [slotDuration, setSlotDuration] = useState(30);
+  const [slotDuration, setSlotDuration] = useState(15);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [availabilityError, setAvailabilityError] = useState("");
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
@@ -201,8 +200,7 @@ function PatientConsole() {
   const [queueLoading, setQueueLoading] = useState(false);
   const [queueNotice, setQueueNotice] = useState("");
   const [waitlistOffers, setWaitlistOffers] = useState([]);
-  const [waitlistDoctorId, setWaitlistDoctorId] = useState("");
-  const [waitlistDuration, setWaitlistDuration] = useState("30");
+  const [waitlists, setWaitlists] = useState([]);
   const [reminders, setReminders] = useState([]);
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState("");
@@ -221,6 +219,11 @@ function PatientConsole() {
   const refreshOffers = useCallback(async () => {
     const { data } = await api.get("/waitlist/offers");
     setWaitlistOffers(data);
+  }, []);
+
+  const loadWaitlists = useCallback(async () => {
+    const { data } = await api.get("/waitlist/my");
+    setWaitlists(data);
   }, []);
 
   const loadQueue = useCallback(async () => {
@@ -248,6 +251,7 @@ function PatientConsole() {
       })
       .catch((error) => setPageError(error.response?.data?.detail || "Unable to load the clinic's doctors."));
     refreshOffers().catch((error) => setQueueError(error.response?.data?.detail || "Unable to load waitlist offers."));
+    loadWaitlists().catch((error) => setQueueError(error.response?.data?.detail || "Unable to load your waitlist."));
     api.get("/reminders/my")
       .then(({ data }) => setReminders(data))
       .catch((error) => setPageError(error.response?.data?.detail || "Unable to load reminders."));
@@ -255,7 +259,7 @@ function PatientConsole() {
       .then(({ data }) => setChatMessages(data))
       .catch((error) => setPageError(error.response?.data?.detail || "Unable to load assistant history."));
     return undefined;
-  }, [user?.id, user?.role, refreshPatientData, refreshOffers]);
+  }, [user?.id, user?.role, refreshPatientData, refreshOffers, loadWaitlists]);
 
   useEffect(() => {
     if (user?.role !== "patient" || !doctorId || !selectedDate) return undefined;
@@ -282,11 +286,27 @@ function PatientConsole() {
   }, [user?.role, doctorId, selectedDate, availabilityVersion]);
 
   useEffect(() => {
+    if (activeSection !== "booking" || user?.role !== "patient" || !doctorId || !selectedDate) return undefined;
+    const intervalId = window.setInterval(() => {
+      api.get("/appointments/availability", {
+        params: { doctor_id: Number(doctorId), date: selectedDate },
+      })
+        .then(({ data }) => setSlots(data.slots))
+        .catch((error) => setAvailabilityError(error.response?.data?.detail || "Unable to refresh available times."));
+    }, 15000);
+    return () => window.clearInterval(intervalId);
+  }, [activeSection, user?.role, doctorId, selectedDate]);
+
+  useEffect(() => {
     if (activeSection !== "queue" || user?.role !== "patient") return undefined;
     loadQueue();
-    const intervalId = window.setInterval(loadQueue, 30000);
+    loadWaitlists().catch((error) => setQueueError(error.response?.data?.detail || "Unable to refresh your waitlist."));
+    const intervalId = window.setInterval(() => {
+      loadQueue();
+      loadWaitlists().catch((error) => setQueueError(error.response?.data?.detail || "Unable to refresh your waitlist."));
+    }, 30000);
     return () => window.clearInterval(intervalId);
-  }, [activeSection, user?.role, loadQueue]);
+  }, [activeSection, user?.role, loadQueue, loadWaitlists]);
 
   const bookAppointment = async (event) => {
     event.preventDefault();
@@ -319,8 +339,10 @@ function PatientConsole() {
 
   const cancelAppointment = async (appointmentId) => {
     setPageError("");
+    const reason = window.prompt("Why are you cancelling this appointment?");
+    if (reason === null) return;
     try {
-      await api.post(`/appointments/${appointmentId}/cancel`);
+      await api.post(`/appointments/${appointmentId}/cancel`, { reason });
       await refreshPatientData();
       setAvailabilityVersion((version) => version + 1);
     } catch (error) {
@@ -328,27 +350,36 @@ function PatientConsole() {
     }
   };
 
-  const joinWaitlist = async (event) => {
-    event.preventDefault();
+  const joinWaitlist = async () => {
     setQueueError("");
     setQueueNotice("");
+    if (!doctorId) {
+      setQueueError("Choose a doctor in Appointments before joining the waitlist.");
+      return;
+    }
     try {
       await api.post("/waitlist/join", {
-        doctor_id: waitlistDoctorId ? Number(waitlistDoctorId) : null,
-        duration_minutes: Number(waitlistDuration),
+        doctor_id: Number(doctorId),
+        duration_minutes: 15,
       });
       setQueueNotice("You have joined the waitlist.");
-      await refreshOffers();
+      await Promise.all([loadWaitlists(), refreshOffers()]);
     } catch (error) {
       setQueueError(error.response?.data?.detail || "Unable to join the waitlist.");
     }
   };
 
+  const hasBookedAppointmentWithSelectedDoctor = appointments.some((appointment) => (
+    Number(appointment.doctor_id) === Number(doctorId)
+    && ["scheduled", "confirmed"].includes(appointment.status)
+    && new Date(appointment.scheduled_end) > new Date()
+  ));
+
   const respondToOffer = async (offerId, action) => {
     setQueueError("");
     try {
       await api.post(`/waitlist/offers/${offerId}/${action}`);
-      await Promise.all([refreshOffers(), refreshPatientData(), loadQueue()]);
+      await Promise.all([refreshOffers(), refreshPatientData(), loadQueue(), loadWaitlists()]);
     } catch (error) {
       setQueueError(error.response?.data?.detail || "Unable to update this waitlist offer.");
     }
@@ -373,7 +404,7 @@ function PatientConsole() {
 
   const calendarCells = getCalendarCells(calendarMonth);
   const upcomingAppointments = appointments
-    .filter((appointment) => appointment.status === "scheduled" && new Date(appointment.scheduled_start) >= new Date())
+    .filter((appointment) => ["scheduled", "confirmed"].includes(appointment.status) && new Date(appointment.scheduled_start) >= new Date())
     .sort((a, b) => new Date(a.scheduled_start) - new Date(b.scheduled_start));
   const prescriptions = visits.filter((visit) => visit.prescriptions);
   const reports = visits.filter((visit) => visit.diagnoses || visit.symptoms || visit.follow_up_instructions || visit.consultation_notes);
@@ -532,8 +563,8 @@ function PatientConsole() {
                     {slots.map((slot) => (
                       <span
                         className={`console-slot-tooltip ${slot.available ? "" : "is-unavailable"}`}
-                        data-tooltip={slot.available ? "" : "Time slot unavailable"}
-                        title={slot.available ? undefined : "Time slot unavailable"}
+                        data-tooltip={slot.available ? "" : slot.waitlist_offer ? "Offered to a waitlist patient" : "Time slot unavailable"}
+                        title={slot.available ? undefined : slot.waitlist_offer ? "Offered to a waitlist patient" : "Time slot unavailable"}
                         key={slot.start}
                       >
                         <button
@@ -604,7 +635,7 @@ function PatientConsole() {
                     {upcomingAppointments.map((appointment) => (
                       <article key={appointment.id}>
                         <div><strong>{appointment.doctor_name || "Clinic doctor"}</strong><span>{new Date(appointment.scheduled_start).toLocaleString()}</span></div>
-                        {appointment.status === "scheduled" && <button type="button" onClick={() => cancelAppointment(appointment.id)}>Cancel</button>}
+                        {["scheduled", "confirmed"].includes(appointment.status) && <button type="button" onClick={() => cancelAppointment(appointment.id)}>Cancel</button>}
                       </article>
                     ))}
                   </div>
@@ -669,29 +700,56 @@ function PatientConsole() {
         {activeSection === "queue" && (
           <section className="console-section">
             <div className="console-page-heading console-queue-title">
-              <div><p className="console-eyebrow">TODAY AT THE CLINIC</p><h2>Live queue</h2><p>Token order and estimated waiting are based on today's booked appointments.</p></div>
-              <button type="button" className="console-outline-button" onClick={loadQueue} disabled={queueLoading}>
-                <RefreshCw size={15} className={queueLoading ? "console-spin" : ""} /> Refresh
-              </button>
+              <div><p className="console-eyebrow">TODAY AT THE CLINIC</p><h2>Live queue</h2><p>Your doctor and queue position are shown here.</p></div>
+              {!hasBookedAppointmentWithSelectedDoctor
+                && !waitlists.some((entry) => entry.doctor_id === Number(doctorId)) && (
+                <button
+                  type="button"
+                  className="console-primary-button"
+                  onClick={joinWaitlist}
+                  disabled={!doctorId || queueLoading}
+                >
+                  Add to waitlist <ChevronRight size={15} />
+                </button>
+              )}
             </div>
             {queueError && <p className="console-error" role="alert">{queueError}</p>}
             {queueNotice && <p className="console-success" role="status">{queueNotice}</p>}
+            <p className="console-card-description">
+              Waitlist doctor: {doctors.find((doctor) => String(doctor.id) === String(doctorId))?.full_name || "Choose a doctor in Appointments"}.
+            </p>
+            {hasBookedAppointmentWithSelectedDoctor && (
+              <p className="console-empty-inline">You already have a booked appointment with this doctor, so you are not on this waitlist.</p>
+            )}
+            {waitlists.length > 0 && (
+              <div className="console-waitlist-tiles">
+                {waitlists.map((entry) => (
+                  <article className="console-queue-card" key={entry.id}>
+                    <p className="console-eyebrow">DOCTOR WAITLIST</p>
+                    <strong className="console-doctor-name">{entry.doctor_name}</strong>
+                    <p className="console-waitlist-number">Queue number <strong>#{entry.queue_number}</strong></p>
+                    <span className="console-queue-status">
+                      {entry.status === "offer_sent" ? "Appointment offered" : `${entry.queue_size} in queue`}
+                    </span>
+                  </article>
+                ))}
+              </div>
+            )}
             {queueLoading && queue.entries.length === 0 ? (
               <div className="console-empty-state">Checking today's appointments…</div>
             ) : queue.entries.length === 0 ? (
               <div className="console-queue-empty">
                 <span><UsersRound size={23} /></span>
                 <h3>No appointment in today's queue</h3>
-                <p>When you have an appointment scheduled for today, your token and queue estimate will appear here.</p>
-                <button type="button" className="console-primary-button" onClick={() => setActiveSection("booking")}>Book a visit <ChevronRight size={15} /></button>
+                <p>When you have an appointment scheduled for today, your doctor and queue position will appear here.</p>
               </div>
             ) : (
               <div className="console-queue-grid">
                 {queue.entries.map((entry) => (
                   <article className="console-queue-card" key={entry.appointment_id}>
-                    <div className="console-queue-card-top"><span>APPOINTMENT TOKEN</span><span className={`console-queue-status status-${entry.status}`}>{entry.status.replaceAll("_", " ")}</span></div>
-                    <strong className="console-token-number">#{String(entry.token_number).padStart(2, "0")}</strong>
-                    <p className="console-queue-doctor">{entry.doctor_name}</p>
+                    <div className="console-queue-card-top"><span>TODAY'S APPOINTMENT</span><span className={`console-queue-status status-${entry.status}`}>{entry.status.replaceAll("_", " ")}</span></div>
+                    <strong className="console-doctor-name">{entry.doctor_name}</strong>
+                    <p className="console-queue-doctor">Appointment token #{String(entry.token_number).padStart(2, "0")}</p>
                     <div className="console-queue-metrics">
                       <div><span>Your place</span><strong>#{entry.position}</strong></div>
                       <div><span>Estimated wait</span><strong>{entry.estimated_wait_minutes ? `${entry.estimated_wait_minutes} min` : "Now"}</strong></div>
@@ -704,33 +762,13 @@ function PatientConsole() {
             <p className="console-queue-disclaimer">Queue estimates refresh every 30 seconds and may change as appointments progress. For in-clinic check-in, please follow reception's instructions.</p>
 
             <div className="console-waitlist-grid">
-              <form onSubmit={joinWaitlist} className="console-record-card console-waitlist-form">
-                <div className="console-record-heading"><Clock3 size={18} /><h3>Join the smart waitlist</h3></div>
-                <p className="console-card-description">Get notified if an earlier appointment slot opens.</p>
-                <label className="console-field-label">Preferred doctor
-                  <select value={waitlistDoctorId} onChange={(event) => setWaitlistDoctorId(event.target.value)}>
-                    <option value="">Any available doctor</option>
-                    {doctors.map((doctor) => (
-                      <option key={doctor.id} value={doctor.id}>
-                        {doctor.specialty ? `${doctor.full_name} — ${doctor.specialty}` : doctor.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="console-field-label">Visit duration
-                  <select value={waitlistDuration} onChange={(event) => setWaitlistDuration(event.target.value)}>
-                    <option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option>
-                  </select>
-                </label>
-                <button type="submit" className="console-primary-button">Join waitlist <ChevronRight size={15} /></button>
-              </form>
               <section className="console-record-card">
                 <div className="console-record-heading"><CalendarDays size={18} /><h3>Earlier slot offers</h3></div>
-                {waitlistOffers.filter((offer) => offer.status === "pending").length === 0 ? (
+                {waitlistOffers.filter((offer) => offer.status === "offer_sent").length === 0 ? (
                   <p className="console-empty-inline">No active offers. New openings will appear here.</p>
                 ) : (
                   <div className="console-record-list">
-                    {waitlistOffers.filter((offer) => offer.status === "pending").map((offer) => (
+                    {waitlistOffers.filter((offer) => offer.status === "offer_sent").map((offer) => (
                       <article key={offer.id}>
                         <div><strong>{new Date(offer.slot_start).toLocaleString()}</strong><span>Offer expires {new Date(offer.expires_at).toLocaleTimeString()}</span></div>
                         <div className="console-offer-actions">

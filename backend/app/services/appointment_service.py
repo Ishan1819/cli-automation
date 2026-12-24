@@ -128,10 +128,33 @@ def finalize_appointment(db: Session, appointment: Appointment, email_sender=Non
         email_status = "pending_retry"
 
     from app.services.google_calendar_service import queue_appointment_calendar_sync
-    calendar_status = queue_appointment_calendar_sync(db, appointment)
+    calendar_status = "not_requested"
+    if appointment.google_calendar_consent:
+        calendar_status = queue_appointment_calendar_sync(db, appointment)
+        if calendar_status == "synced":
+            calendar_subject = f"Appointment added to Google Calendar - {clinic.name}"
+            calendar_body = (
+                f"Hello {patient_user.full_name},\n\n"
+                f"Your appointment at {clinic.name} has been added to your Google Calendar.\n"
+                f"Doctor: {doctor.full_name}\n"
+                f"Date and time: {appointment_time}\n"
+                f"Duration: {appointment.duration_minutes} minutes\n\n"
+                "The event has been created on your primary Google Calendar.\n\n"
+                "If you did not request this, please contact the clinic."
+            )
+            try:
+                email_sender(patient_user.email, calendar_subject, calendar_body)
+            except (RuntimeError, smtplib.SMTPException, OSError) as exc:
+                logger.error(
+                    "Google Calendar addition email delivery failed "
+                    "(appointment_id=%s, error_type=%s)",
+                    appointment.id,
+                    type(exc).__name__,
+                )
     return {
         "confirmation_email_status": email_status,
         "google_calendar_status": calendar_status,
+        "google_calendar_consent": appointment.google_calendar_consent,
     }
 
 

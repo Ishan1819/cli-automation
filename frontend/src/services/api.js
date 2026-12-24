@@ -1,7 +1,7 @@
 import axios from "axios";
 
 const api = axios.create({
-  baseURL: "http://localhost:8001/api/v1",
+  baseURL: process.env.REACT_APP_API_BASE_URL || "http://localhost:8001/api/v1",
   withCredentials: true,
 });
 let refreshRequest = null;
@@ -13,6 +13,8 @@ api.interceptors.response.use(
     const authRoutes = [
       "/auth/doctor/login",
       "/auth/doctor/register",
+      "/auth/admin/login",
+      "/auth/admin/register",
       "/auth/patient/login",
       "/auth/patient/signup",
       "/auth/patient/verify-otp",

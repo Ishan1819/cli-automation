@@ -764,7 +764,7 @@ button, input { font: inherit; }
 }
 .console-slot-tooltip.is-unavailable:hover::after,
 .console-slot-tooltip.is-unavailable:focus-within::after { opacity: 1; transform: translate(-50%, 0); }
-.console-slot-tooltip button { width: 100%; min-height: 35px; border: 1px solid #d9e7dc; border-radius: 5px; background: #f7faf6; color: #426854; cursor: pointer; font-size: 9px; font-weight: 650; }
+.console-slot-tooltip button { width: 100%; min-height: 35px; border: 1px solid #d9e7dc; border-radius: 5px; background: #fff; color: #426854; cursor: pointer; font-size: 9px; font-weight: 650; }
 .console-slot-tooltip button.is-available:hover { border-color: #5da28b; background: #eaf5ee; }
 .console-slot-tooltip button.is-available.is-chosen { border-color: #167f76; background: #167f76; color: white; box-shadow: 0 0 0 2px #167f7620; }
 .console-slot-tooltip button.is-unavailable,
@@ -814,6 +814,7 @@ button, input { font: inherit; }
 .console-queue-status.status-in_progress { background: #e3f3ed; color: #187b6c; }
 .console-queue-status.status-awaiting_clinic_update { background: #fff3df; color: #9a6b22; }
 .console-token-number { display: block; margin-top: 17px; color: #173c3b; font-family: Georgia, "Times New Roman", serif; font-size: 46px; font-weight: 400; letter-spacing: -.05em; }
+.console-doctor-name { display: block; margin: 18px 0 7px; color: #173c3b; font-family: Georgia, "Times New Roman", serif; font-size: clamp(22px, 2.4vw, 32px); font-weight: 500; line-height: 1.15; }
 .console-queue-doctor { margin: 3px 0 16px; color: #6f7e75; font-size: 10px; }
 .console-queue-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px 0; border-top: 1px solid #edf0ea; border-bottom: 1px solid #edf0ea; }
 .console-queue-metrics div { display: grid; gap: 5px; }
@@ -825,7 +826,10 @@ button, input { font: inherit; }
 .console-queue-empty > span { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: #edf3e9; color: #59846e; }
 .console-queue-empty h3 { margin: 15px 0 6px; color: #355249; font-family: Georgia, "Times New Roman", serif; font-size: 21px; font-weight: 400; }
 .console-queue-empty p { max-width: 440px; margin: 0 0 17px; color: #829087; font-size: 10px; line-height: 1.7; }
-.console-waitlist-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.console-waitlist-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.console-waitlist-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 12px 0 20px; }
+.console-waitlist-number { margin: 0 0 12px; color: #6f7e75; font-size: 11px; }
+.console-waitlist-number strong { color: #355249; font-size: 20px; }
 .console-card-description { margin: -5px 0 12px; color: #829087; font-size: 9px; line-height: 1.6; }
 .console-waitlist-form > .console-primary-button { margin-top: 3px; }
 .console-offer-actions { display: flex; gap: 6px; }

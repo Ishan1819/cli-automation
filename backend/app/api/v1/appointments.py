@@ -251,6 +251,7 @@ def create_appointment(payload: AppointmentCreate,
         duration_minutes=payload.duration_minutes,
         status="scheduled",
         reason=payload.reason,
+        google_calendar_consent=payload.add_to_calendar,
     )
     db.add(appointment)
     try:

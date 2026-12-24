@@ -1,5 +1,5 @@
 from datetime import date, datetime, time
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Text, Time, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database.connection import Base
 
@@ -48,6 +48,9 @@ class Appointment(Base):
     )
     google_sync_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     google_sync_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    google_calendar_consent: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

@@ -12,6 +12,7 @@ export default function AuthPage() {
   const [error, setError] = useState("");
 
   if (user?.role === "doctor") return <Navigate to="/doctor" replace />;
+  if (user?.role === "admin") return <Navigate to="/admin" replace />;
 
   const submit = async (event) => {
     event.preventDefault();
@@ -80,6 +81,7 @@ export default function AuthPage() {
             </button>
           </p>
           <p className="auth-privacy"><ShieldCheck size={14} /> This portal is for clinicians.</p>
+          <p className="auth-switch-prompt"><Link to="/admin">Administrator access</Link></p>
         </form>
         <p className="auth-footer">© 2026 Aetheris Health</p>
       </section>

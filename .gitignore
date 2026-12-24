@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 *.db
 __pycache__/
 .pytest_cache/
@@ -10,4 +12,7 @@ backend/app/mcp_servers/clinic_integrations/google_calendar_token.json
 backend/app/mcp_servers/clinic_integrations/credentials*.json
 backend/credentials/credentials.json
 backend/credentials/token.json
+**/credentials.json
+**/token.json
+**/client_secret*.json
 

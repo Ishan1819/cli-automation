@@ -16,6 +16,7 @@ class AppointmentCreate(BaseModel):
     scheduled_start: datetime
     duration_minutes: int = Field(default=15, ge=5, le=240)
     reason: str | None = Field(default=None, max_length=2000)
+    add_to_calendar: bool = Field(default=False)
 
 
 class AppointmentReschedule(BaseModel):

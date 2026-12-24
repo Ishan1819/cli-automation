@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.database.connection import Base, engine
-from sqlalchemy import DateTime, Integer, String, Text, inspect
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, inspect
 from app.models import clinic
 from app.api.v1 import (
     auth,
@@ -44,6 +44,7 @@ def apply_additive_schema_migrations(connection):
             "no_show_confirmed_by_id": (Integer(), None, True),
             "no_show_confirmed_at": (DateTime(), None, True),
             "rescheduled_from_id": (Integer(), None, True),
+            "google_calendar_consent": (Boolean(), "0", False),
         },
         "patient_visits": {
             "title": (String(200), None, True),

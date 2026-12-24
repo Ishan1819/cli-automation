@@ -45,6 +45,18 @@ export function AuthProvider({ children }) {
     return data;
   };
 
+  const loginAdmin = async (email, password) => {
+    const { data } = await api.post("/auth/admin/login", { email, password });
+    saveSession(data);
+    return data;
+  };
+
+  const registerAdmin = async (payload) => {
+    const { data } = await api.post("/auth/admin/register", payload);
+    saveSession(data);
+    return data;
+  };
+
   const requestPatientOtp = async (payload) => {
     const endpoint = payload.full_name ? "/auth/patient/signup" : "/auth/patient/login";
     const { data } = await api.post(endpoint, payload);
@@ -73,7 +85,7 @@ export function AuthProvider({ children }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, requestPatientOtp, verifyPatientOtp, register, logout }}>
+    <AuthContext.Provider value={{ user, login, loginAdmin, registerAdmin, requestPatientOtp, verifyPatientOtp, register, logout }}>
       {children}
     </AuthContext.Provider>
   );
