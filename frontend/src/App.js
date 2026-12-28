@@ -513,16 +513,94 @@ function App() {
     }));
   };
 
+const FEATURES = [
+  { title: "Book appointments", body: "Pick a doctor, date, and time slot in a few taps." },
+  { title: "Live queue tracking", body: "See your token number and position in real time." },
+  { title: "Digital prescriptions", body: "Doctors issue e-prescriptions you can share with any pharmacy." },
+  { title: "Billing and invoices", body: "Clear invoices with UPI payment and outstanding-due tracking." },
+  { title: "Medical history", body: "Your consultation notes and records stay in one place." },
+  { title: "Role-based portals", body: "Separate dashboards for patients, doctors, staff, and pharmacists." },
+];
+
+const QUOTES = [
+  { text: "Booking my appointment took under a minute. No more waiting on the phone.", author: "— R. Mehta, Patient" },
+  { text: "The queue view helps me manage my day and run on time.", author: "— Dr. S. Rao, Doctor" },
+  { text: "Invoices are clear and payments are instant. Front-desk work is much lighter.", author: "— A. Nair, Clinic Staff" },
+];
+
+const WHY = [
+  "Built for small and mid-size clinics — simple by design.",
+  "Patient, doctor, staff, and pharmacist portals in one platform.",
+  "Real-time appointments, queue, and billing without extra staff.",
+  "Works on any device with a browser — no app install needed.",
+];
+
   const renderHome = () => (
     <div className="home">
-      <nav className="home-nav"><Logo /><span>Choose your portal to sign in</span></nav>
+      <nav className="home-nav"><Logo /><span>Clinova — Smart clinic management</span></nav>
       <section className="hero">
         <div>
-          <h1>Clinova clinic portal</h1>
-          <p>Sign in to access your clinic account and records.</p>
+          <h1>Better care, simpler clinic.</h1>
+          <p>Run appointments, queues, prescriptions, and billing from one place. Role-based portals for patients, doctors, staff, and pharmacists.</p>
+          <div className="hero-actions">
+            <Button>Patient portal</Button>
+            <Button variant="ghost">Doctor portal</Button>
+          </div>
+        </div>
+        <div className="hero-art">
+          <video className="hero-video" src="/videos/consultation.mp4" autoPlay loop muted playsInline />
+        </div>
+      </section>
+      <section className="quotes alt">
+        <div className="two-col">
+          <div>
+            <h3 className="section-heading">What clinics say</h3>
+            <p className="muted" style={{ maxWidth: "42ch" }}>Hear from the people who run their clinics on Clinova every day.</p>
+          </div>
+          <div className="quote-cards">
+            {QUOTES.map((quote, index) => (
+              <div className="quote-card" key={index}>
+                <p>"{quote.text}"</p>
+                <span className="muted">{quote.author}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section className="features">
+        <div className="two-col reverse">
+          <div className="feature-grid">
+            {FEATURES.map((feature, index) => (
+              <div className="feature-card" key={index}>
+                <h4>{feature.title}</h4>
+                <p className="muted">{feature.body}</p>
+              </div>
+            ))}
+          </div>
+          <div>
+            <h3 className="section-heading">Features</h3>
+            <p className="muted" style={{ maxWidth: "42ch" }}>Everything a modern clinic needs, built to stay out of your way.</p>
+          </div>
+        </div>
+      </section>
+      <section className="why-us alt">
+        <div className="two-col">
+          <div>
+            <h3 className="section-heading">Why Clinova</h3>
+            <p className="muted" style={{ maxWidth: "42ch" }}>Built for small and mid-size clinics — simple by design.</p>
+          </div>
+          <div className="why-grid">
+            {WHY.map((reason, index) => (
+              <div className="why-card" key={index}>
+                <span className="why-badge">{index + 1}</span>
+                <p>{reason}</p>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
       <section className="portals">
+        <h3 className="section-heading">Choose your portal</h3>
         {ROLES.map((item) => (
           <a className="role-card" href={`#login-${item.key}`} key={item.key}>
             <span className="avatar role-avatar">{item.label[0]}</span>
@@ -531,6 +609,7 @@ function App() {
           </a>
         ))}
       </section>
+      <footer>© {new Date().getFullYear()} Clinova. Smart clinic management platform.</footer>
     </div>
   );
 
