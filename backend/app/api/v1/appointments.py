@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.permissions import get_current_user, require_role
 from app.database.connection import get_db
 from app.models.profiles import DoctorProfile, PatientProfile
+from app.models.consultation import Consultation
 from app.models.scheduling import Appointment
 from app.models.user import User
 from app.schemas.appointments import (
@@ -119,19 +120,57 @@ def list_appointments(
     if user.role not in {"admin", "doctor", "patient"}:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-    query = select(Appointment)
+    filters = []
     if user.role == "patient":
-        query = query.where(Appointment.patient_id == _patient_profile(db, user).id)
+        filters.append(Appointment.patient_id == _patient_profile(db, user).id)
     elif user.role == "doctor":
-        query = query.where(Appointment.doctor_id == _doctor_profile(db, user).id)
+        doctor = _doctor_profile(db, user)
+        filters.append(Appointment.doctor_id == doctor.id)
 
     today = date.today()
     if scope == "today":
-        query = query.where(Appointment.appointment_date == today)
+        filters.append(Appointment.appointment_date == today)
     elif scope == "upcoming":
-        query = query.where(Appointment.appointment_date >= today)
+        filters.append(Appointment.appointment_date >= today)
+    if user.role == "doctor":
+        prior_visits = (
+            select(Consultation.id)
+            .where(
+                Consultation.patient_id == Appointment.patient_id,
+                Consultation.ended_at.is_not(None),
+                Consultation.appointment_id != Appointment.id,
+            )
+            .exists()
+        )
+        rows = db.execute(
+            select(Appointment, User.full_name, prior_visits)
+            .join(PatientProfile, PatientProfile.id == Appointment.patient_id)
+            .join(User, User.id == PatientProfile.user_id)
+            .where(*filters)
+            .order_by(Appointment.appointment_date, Appointment.start_time, Appointment.id)
+        ).all()
+        return [
+            {
+                "id": appointment.id,
+                "patient_id": appointment.patient_id,
+                "doctor_id": appointment.doctor_id,
+                "appointment_date": appointment.appointment_date,
+                "start_time": appointment.start_time,
+                "status": appointment.status,
+                "token_no": appointment.token_no,
+                "reason": appointment.reason,
+                "checked_in_at": appointment.checked_in_at,
+                "cancelled_at": appointment.cancelled_at,
+                "created_at": appointment.created_at,
+                "patient_name": patient_name,
+                "is_new_patient": not has_previous_visits,
+            }
+            for appointment, patient_name, has_previous_visits in rows
+        ]
     return db.scalars(
-        query.order_by(Appointment.appointment_date, Appointment.start_time, Appointment.id)
+        select(Appointment)
+        .where(*filters)
+        .order_by(Appointment.appointment_date, Appointment.start_time, Appointment.id)
     ).all()
 
 

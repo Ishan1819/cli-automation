@@ -29,6 +29,8 @@ class AppointmentResponse(BaseModel):
     checked_in_at: datetime | None
     cancelled_at: datetime | None
     created_at: datetime
+    patient_name: str | None = None
+    is_new_patient: bool | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

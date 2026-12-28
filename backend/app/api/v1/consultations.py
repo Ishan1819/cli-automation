@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.permissions import get_current_user, require_role
 from app.database.connection import get_db
 from app.models.consultation import Consultation
+from app.models.commerce import PrescriptionItem
 from app.models.profiles import DoctorProfile, PatientProfile
 from app.models.scheduling import Appointment
 from app.models.user import User
@@ -43,6 +44,23 @@ def _consultation_history(
         .order_by(Consultation.started_at.desc(), Consultation.id.desc())
         .limit(10)
     ).all()
+    consultation_ids = [consultation.id for consultation, _appointment in records]
+    prescription_rows = db.scalars(
+        select(PrescriptionItem)
+        .where(PrescriptionItem.consultation_id.in_(consultation_ids))
+        .order_by(PrescriptionItem.prescription_id)
+    ).all() if consultation_ids else []
+    prescriptions_by_consultation = {}
+    for prescription in prescription_rows:
+        prescriptions_by_consultation.setdefault(prescription.consultation_id, []).append({
+            "prescription_id": prescription.prescription_id,
+            "medicine_name": prescription.medicine_name,
+            "strength": prescription.strength,
+            "dosage": prescription.dosage,
+            "duration_days": prescription.duration_days,
+            "instructions": prescription.instructions,
+            "status": prescription.status,
+        })
     return [
         {
             "id": consultation.id,
@@ -58,6 +76,7 @@ def _consultation_history(
             "started_at": consultation.started_at,
             "ended_at": consultation.ended_at,
             "created_at": consultation.created_at,
+            "prescriptions": prescriptions_by_consultation.get(consultation.id, []),
         }
         for consultation, appointment in records
     ]

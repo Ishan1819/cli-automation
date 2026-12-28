@@ -26,6 +26,16 @@ class ConsultationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PrescriptionHistoryEntry(BaseModel):
+    prescription_id: int
+    medicine_name: str
+    strength: str | None
+    dosage: str
+    duration_days: int | None
+    instructions: str | None
+    status: str
+
+
 class ConsultationHistoryEntry(BaseModel):
     id: int
     appointment_id: int
@@ -40,3 +50,4 @@ class ConsultationHistoryEntry(BaseModel):
     started_at: datetime
     ended_at: datetime
     created_at: datetime
+    prescriptions: list[PrescriptionHistoryEntry] = Field(default_factory=list)

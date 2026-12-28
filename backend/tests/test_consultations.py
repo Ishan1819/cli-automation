@@ -3,6 +3,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import select
 
+from app.models.commerce import PrescriptionItem
 from app.models.consultation import Consultation
 from app.models.scheduling import Appointment
 
@@ -109,7 +110,7 @@ def test_history_is_limited_to_ten_newest_and_patient_access_is_scoped(
             )
             session.add(appointment)
             session.flush()
-            session.add(Consultation(
+            consultation = Consultation(
                 appointment_id=appointment.id,
                 patient_id=1,
                 doctor_id=1,
@@ -118,7 +119,20 @@ def test_history_is_limited_to_ten_newest_and_patient_access_is_scoped(
                 started_at=started_at,
                 ended_at=started_at + timedelta(minutes=30),
                 created_at=started_at,
-            ))
+            )
+            session.add(consultation)
+            session.flush()
+            if index == 11:
+                session.add(PrescriptionItem(
+                    consultation_id=consultation.id,
+                    medicine_name="Example medicine",
+                    strength="10 mg",
+                    dosage="Once daily",
+                    duration_days=5,
+                    instructions="After meals",
+                    status="dispensed",
+                    created_at=started_at,
+                ))
         session.commit()
 
     doctor = doctor_headers(auth_client)
@@ -134,6 +148,8 @@ def test_history_is_limited_to_ten_newest_and_patient_access_is_scoped(
     assert [item["diagnosis"] for item in history.json()] == [
         f"diagnosis-{index}" for index in range(11, 1, -1)
     ]
+    assert history.json()[0]["prescriptions"][0]["medicine_name"] == "Example medicine"
+    assert history.json()[0]["prescriptions"][0]["status"] == "dispensed"
 
     own_history = auth_client.get("/patients/me/history", headers=patient_one)
     assert own_history.status_code == 200

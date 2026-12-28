@@ -1,8 +1,9 @@
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import select
 
+from app.models.consultation import Consultation
 from app.models.profiles import DoctorProfile
 from app.models.scheduling import Appointment, WaitlistEntry
 
@@ -100,6 +101,75 @@ def test_booking_rejects_timezone_aware_start_time_with_validation_error(auth_cl
 
     assert response.status_code == 422
     assert "local time without a timezone offset" in response.json()["detail"][0]["msg"]
+
+
+def test_doctor_appointments_include_patient_name_reason_and_returning_status(
+    auth_client,
+    test_sessions,
+    caplog,
+):
+    admin = admin_headers(auth_client)
+    doctor_response = auth_client.post(
+        "/auth/login",
+        json={"email": "doctor@example.com", "password": "test-password"},
+    )
+    doctor_headers = {"Authorization": f"Bearer {doctor_response.json()['access_token']}"}
+    appointment_date = date.today() + timedelta(days=7)
+    schedule_two_slots(auth_client, admin, 1)
+
+    with test_sessions() as session:
+        old_appointment = Appointment(
+            patient_id=2,
+            doctor_id=1,
+            appointment_date=date.today() - timedelta(days=10),
+            start_time=time(9, 0),
+            status="completed",
+            created_at=datetime.now(),
+        )
+        session.add(old_appointment)
+        session.flush()
+        prior_visit = datetime.now() - timedelta(days=10)
+        session.add(Consultation(
+            appointment_id=old_appointment.id,
+            patient_id=2,
+            doctor_id=1,
+            diagnosis="Earlier visit",
+            started_at=prior_visit,
+            ended_at=prior_visit,
+            created_at=prior_visit,
+        ))
+        session.commit()
+
+    new_patient = patient_headers(auth_client, caplog, "+919000000001")
+    returning_patient = patient_headers(auth_client, caplog, "+919000000099")
+    for headers, start_time, reason in (
+        (new_patient, "09:00:00", "Fever"),
+        (returning_patient, "09:30:00", "Follow-up"),
+    ):
+        response = auth_client.post(
+            "/appointments",
+            headers=headers,
+            json={
+                "doctor_id": 1,
+                "appointment_date": appointment_date.isoformat(),
+                "start_time": start_time,
+                "reason": reason,
+            },
+        )
+        assert response.status_code == 201
+
+    response = auth_client.get(
+        "/appointments",
+        headers=doctor_headers,
+        params={"scope": "upcoming"},
+    )
+    assert response.status_code == 200
+    appointments = response.json()
+    assert [(item["patient_id"], item["is_new_patient"], item["reason"]) for item in appointments] == [
+        (1, True, "Fever"),
+        (2, False, "Follow-up"),
+    ]
+    assert all(item["patient_name"] for item in appointments)
 
 
 def test_check_in_assigns_tokens_and_queue_uses_token_order(
