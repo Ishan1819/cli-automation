@@ -137,6 +137,9 @@ textarea { resize: vertical; }
 .why-card p { font-size: 14px; color: var(--ink); line-height: 1.45; margin: 0; }
 .portals { padding: 56px 24px; }
 .portals h3.section-heading { text-align: center; }
+.portals .role-cards { display: flex; gap: 16px; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none; }
+.portals .role-cards::-webkit-scrollbar { display: none; }
+.portals .role-card { flex: 0 0 auto; width: 235px; }
 footer { margin: 0; padding: 32px 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; text-align: center; }
 .home-nav span { color: var(--muted); font-size: 14px; }
 

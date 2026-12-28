@@ -601,13 +601,15 @@ const WHY = [
       </section>
       <section className="portals">
         <h3 className="section-heading">Choose your portal</h3>
-        {ROLES.map((item) => (
-          <a className="role-card" href={`#login-${item.key}`} key={item.key}>
-            <span className="avatar role-avatar">{item.label[0]}</span>
-            <h3>{item.label}</h3>
-            <b className="teal-text">Sign in</b>
-          </a>
-        ))}
+        <div className="role-cards">
+          {ROLES.map((item) => (
+            <a className="role-card" href={`#login-${item.key}`} key={item.key}>
+              <span className="avatar role-avatar">{item.label[0]}</span>
+              <h3>{item.label}</h3>
+              <b className="teal-text">Sign in</b>
+            </a>
+          ))}
+        </div>
       </section>
       <footer>© {new Date().getFullYear()} Clinova. Smart clinic management platform.</footer>
     </div>
