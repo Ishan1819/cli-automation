@@ -209,6 +209,8 @@ function App() {
   const [availableSlots, setAvailableSlots] = useState([]);
   const [search, setSearch] = useState("");
   const [selectedPatient, setSelectedPatient] = useState(null);
+  const [selectedVisit, setSelectedVisit] = useState(null);
+  const [selectedReason, setSelectedReason] = useState(null);
   const [consultationAppointment, setConsultationAppointment] = useState(null);
   const [activeConsultation, setActiveConsultation] = useState(null);
   const [prescriptionConsultationId, setPrescriptionConsultationId] = useState(null);
@@ -298,15 +300,13 @@ function App() {
         }
       } else if (role.key === "doctor") {
         const [appointments, doctors] = await Promise.all([
-          api("get", "/appointments", undefined, token, { scope: page === "today" ? "today" : "upcoming" }),
+          api("get", "/appointments", undefined, token, { scope: "upcoming" }),
           api("get", "/doctors"),
         ]);
         setData((current) => ({ ...current, appointments, doctors }));
         const ownDoctor = doctors.find((doctor) => doctor.user_id === user.id);
         if (page === "queue" && ownDoctor) {
           changeData("queue", await api("get", `/doctors/${ownDoctor.id}/queue`, undefined, token, { date: localDate() }));
-        } else if (page === "patients") {
-          changeData("patients", appointments);
         }
       } else if (role.key === "admin") {
         if (page === "stats") {
@@ -711,12 +711,67 @@ function App() {
   };
 
   const renderDoctorPage = () => {
-    if (page === "today") return <Card><h3>Appointments</h3>
-      <Table columns={["Date and time", "Patient ID", "Status"]} rows={data.appointments.map((item) => ({
+    if (page === "today") return <>
+      <Card><h3>Upcoming appointments</h3>
+      <Table columns={["Date and time", "Patient", "Visit type", "Reason", "History", "Status"]} rows={data.appointments
+        .filter((item) => !["cancelled", "completed"].includes(item.status))
+        .map((item) => ({
         key: item.id,
-        cells: [`${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`, item.patient_id, <Status key="status">{item.status}</Status>],
+        cells: [
+          `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
+          item.patient_name || `Patient #${item.patient_id}`,
+          item.is_new_patient ? <Status key="type">New patient</Status> : <Status key="type">Returning patient</Status>,
+          item.reason
+            ? <Button key="reason" variant="ghost" size="small" onClick={() => setSelectedReason(item)}>Why visiting?</Button>
+            : "Not provided",
+          !item.is_new_patient ? <Button key="history" variant="ghost" size="small" onClick={() => runAction(
+            async () => {
+              const history = await api("get", `/patients/${item.patient_id}/history`, undefined, token);
+              setSelectedPatient(item.patient_id);
+              setSelectedVisit(item);
+              changeData("history", history);
+            },
+            null,
+          )}>View history</Button> : "—",
+          <Status key="status">{item.status}</Status>,
+        ],
       }))} />
-    </Card>;
+      </Card>
+      {selectedReason && <Card>
+        <div className="row card-heading">
+          <h3>Reason for visit · {selectedReason.patient_name}</h3>
+          <Button variant="ghost" size="small" onClick={() => setSelectedReason(null)}>Close</Button>
+        </div>
+        <p>{selectedReason.reason}</p>
+      </Card>}
+      {selectedPatient && <Card>
+        <div className="row card-heading">
+          <h3>Last 10 visits · {selectedVisit?.patient_name || `Patient #${selectedPatient}`}</h3>
+          <Button variant="ghost" size="small" onClick={() => { setSelectedPatient(null); setSelectedVisit(null); changeData("history", []); }}>Close</Button>
+        </div>
+        {data.history.length ? data.history.map((visit) => (
+          <section className="card" key={visit.id}>
+            <div className="row"><b>{displayDate(visit.appointment_date)}</b><span>{visit.diagnosis || "No diagnosis recorded"}</span></div>
+            <p><b>Doctor notes:</b> {visit.notes || "No notes recorded."}</p>
+            {visit.lab_recommendations && <p><b>Lab recommendations:</b> {visit.lab_recommendations}</p>}
+            {visit.prescriptions?.length > 0 && <>
+              <b>Prescription</b>
+              <Table columns={["Medicine", "Strength", "Dosage", "Duration", "Instructions", "Status"]} rows={visit.prescriptions.map((prescription) => ({
+                key: prescription.prescription_id,
+                cells: [
+                  prescription.medicine_name,
+                  prescription.strength || "—",
+                  prescription.dosage,
+                  prescription.duration_days ? `${prescription.duration_days} days` : "—",
+                  prescription.instructions || "—",
+                  <Status key="status">{prescription.status}</Status>,
+                ],
+              }))} />
+            </>}
+          </section>
+        )) : <p className="muted">No completed visits recorded.</p>}
+      </Card>}
+    </>;
 
     if (page === "queue") return <Card><h3>Checked-in queue</h3>
       <Table columns={["Token", "Patient", "Time", "Status"]} rows={data.queue.map((item) => ({
@@ -726,24 +781,39 @@ function App() {
     </Card>;
 
     if (page === "patients") return <>
-      <Card><h3>Patients from my appointments</h3>
-        <Table columns={["Patient ID", "Appointment", "History"]} rows={[...new Map(data.appointments.map((item) => [item.patient_id, item])).values()].map((item) => ({
-          key: item.patient_id,
-          cells: [item.patient_id, displayDate(item.appointment_date), <Button key="history" size="small" onClick={() => runAction(
-            async () => {
-              const history = await api("get", `/patients/${item.patient_id}/history`, undefined, token);
-              setSelectedPatient(item.patient_id);
-              changeData("history", history);
-            },
-            null,
-          )}>View history</Button>],
-        }))} />
+      <Card><h3>Upcoming patients</h3>
+        <Table columns={["Date and time", "Patient", "Visit type", "Reason", "History"]} rows={data.appointments
+          .filter((item) => !["cancelled", "completed"].includes(item.status))
+          .map((item) => ({
+            key: item.id,
+            cells: [
+              `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
+              item.patient_name || `Patient #${item.patient_id}`,
+              item.is_new_patient ? "New patient" : "Returning patient",
+              item.reason
+                ? <Button key="reason" variant="ghost" size="small" onClick={() => setSelectedReason(item)}>Why visiting?</Button>
+                : "Not provided",
+              !item.is_new_patient ? <Button key="history" variant="ghost" size="small" onClick={() => runAction(async () => {
+                const history = await api("get", `/patients/${item.patient_id}/history`, undefined, token);
+                setSelectedPatient(item.patient_id);
+                setSelectedVisit(item);
+                changeData("history", history);
+              }, null)}>View history</Button> : "—",
+            ],
+          }))} />
       </Card>
-      {selectedPatient && <Card><h3>Patient #{selectedPatient} history</h3>
-        <Table columns={["Date", "Diagnosis", "Notes", "Lab recommendations", "Follow-up"]} rows={data.history.map((item) => ({
-          key: item.id,
-          cells: [displayDate(item.appointment_date), item.diagnosis || "—", item.notes || "—", item.lab_recommendations || "—", displayDate(item.follow_up_date)],
-        }))} />
+      {selectedReason && <Card><div className="row card-heading"><h3>Reason for visit · {selectedReason.patient_name}</h3><Button variant="ghost" size="small" onClick={() => setSelectedReason(null)}>Close</Button></div><p>{selectedReason.reason}</p></Card>}
+      {selectedPatient && <Card>
+        <div className="row card-heading"><h3>Last 10 visits · {selectedVisit?.patient_name || `Patient #${selectedPatient}`}</h3><Button variant="ghost" size="small" onClick={() => { setSelectedPatient(null); setSelectedVisit(null); changeData("history", []); }}>Close</Button></div>
+        {data.history.length ? data.history.map((visit) => <section className="card" key={visit.id}>
+          <div className="row"><b>{displayDate(visit.appointment_date)}</b><span>{visit.diagnosis || "No diagnosis recorded"}</span></div>
+          <p><b>Doctor notes:</b> {visit.notes || "No notes recorded."}</p>
+          {visit.lab_recommendations && <p><b>Lab recommendations:</b> {visit.lab_recommendations}</p>}
+          {visit.prescriptions?.length > 0 && <Table columns={["Medicine", "Strength", "Dosage", "Duration", "Instructions", "Status"]} rows={visit.prescriptions.map((prescription) => ({
+            key: prescription.prescription_id,
+            cells: [prescription.medicine_name, prescription.strength || "—", prescription.dosage, prescription.duration_days ? `${prescription.duration_days} days` : "—", prescription.instructions || "—", <Status key="status">{prescription.status}</Status>],
+          }))} />}
+        </section>) : <p className="muted">No completed visits recorded.</p>}
       </Card>}
     </>;
 
