@@ -1,0 +1,95 @@
+# Clinova API
+
+FastAPI backend for the Clinova frontend. SQLAlchemy maps the configured database tables; the app does not create or migrate the production schema.
+
+## Setup
+
+From `cl-au\backend`, create and activate a virtual environment, then install dependencies:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+`DATABASE_URL` defaults to a SQLite database at `backend\data\clinova.db`. Set it in `.env` to use another SQLAlchemy-supported database.
+
+## Run
+
+```powershell
+python -m uvicorn app.main:app --reload --log-level info --no-access-log
+```
+
+Each request is logged in the terminal with its method, path, status, and duration. OTP values are logged to the terminal only in development; SMS delivery must be configured before running outside development. Open `http://127.0.0.1:8000/docs` for the API docs and `http://127.0.0.1:8000/health` to verify the API and database connection.
+
+## Authentication
+
+- `POST /auth/login` accepts an email and password for doctor, admin, or pharmacist accounts.
+- `POST /auth/send-otp` accepts a registered patient's phone number and prints the OTP to the server console.
+- `POST /auth/verify-otp` accepts the phone number and six-digit OTP.
+- `POST /auth/refresh` rotates a refresh token and issues a new access token.
+- `GET /auth/me` returns the signed-in user and requires a bearer access token.
+
+Access tokens are signed JWTs and are checked against Redis. Refresh tokens are opaque, stored hashed in Redis, expire according to `REFRESH_TOKEN_EXPIRE_DAYS`, and can only be used once. Account registration is not included; staff and patient rows must already exist in `users`.
+
+## Profiles and admin management
+
+These endpoints require an admin bearer token:
+
+- `/admin/doctors`, `/admin/staff`, and `/admin/patients` support `GET`, `POST`, and item-level `GET`, `PUT`, and `DELETE`.
+- `/admin/clinic-settings` supports `GET` and `PUT`.
+- Patients can read and update their own profile at `/patients/me/profile` with `GET` and `PATCH`.
+
+Creating a doctor also creates their login account, so the doctor can sign in at `/auth/login`. Pharmacist staff entries need an email and password to enable login. An initial admin account must already exist in `users`; account registration is not included.
+
+## Doctor schedules and slots
+
+- Admin replaces a doctor's weekly schedule with `PUT /admin/doctors/{doctor_id}/schedules` and can read it with `GET`.
+- Admin manages leave dates at `/admin/doctors/{doctor_id}/leaves` using `GET`, `POST`, and item-level `DELETE`.
+- `GET /doctors/{doctor_id}/slots?date=YYYY-MM-DD` returns available start times. Weekdays use Monday `0` through Sunday `6`; leave dates and non-cancelled appointments block slots.
+
+## Appointments, queues, and waitlist
+
+The waitlist endpoints map the existing `waiting_list` table (`patient_id`, `doctor_id`, `preferred_date`, `status`, `notified_at`, and `created_at`). No database schema change is needed for this phase.
+
+- Patients book with `POST /appointments` and cancel their own booking with `DELETE /appointments/{appointment_id}`.
+- `GET /appointments?scope=today|upcoming|all` lists the signed-in patient's or doctor's appointments; admins can list all appointments.
+- Admin checks in a patient with `POST /admin/appointments/{appointment_id}/check-in`. This assigns the next token for that doctor and date.
+- The doctor or an admin reads a doctor's checked-in queue at `GET /doctors/{doctor_id}/queue?date=YYYY-MM-DD`; patients see their own queue position at `GET /appointments/queue?date=YYYY-MM-DD`.
+- Patients join a doctor's date-based waiting list with `POST /waitlist` (`doctor_id`, `preferred_date`) and view their entries with `GET /waitlist`.
+- When a patient cancels, the earliest waiting entry for that doctor and date is marked `notified` and receives `notified_at`. The notification is available through the API; no email or SMS is sent.
+
+## Consultations and history
+
+The existing `consultations` table matches the API mapping; no database schema change is needed.
+
+- A doctor starts a consultation for a checked-in appointment with `POST /appointments/{appointment_id}/consultation/start`, then saves notes, diagnosis, lab recommendations, and an optional follow-up date with `PUT /appointments/{appointment_id}/consultation`. Completing it marks the appointment `completed`.
+- Patients read their own last 10 completed consultations at `GET /patients/me/history`.
+- A doctor can read the last 10 completed consultations for a patient they have seen at `GET /patients/{patient_id}/history`. Patients may use that route only for their own patient ID.
+- History is ordered by consultation start time, newest first.
+
+## Prescriptions and pharmacy
+
+- Doctors add medicine rows to a completed consultation with `POST /consultations/{consultation_id}/prescriptions`.
+- Pharmacists use `GET /pharmacy/queue?search=...&status=pending|preparing|dispensed`; the default queue includes pending and preparing items grouped by consultation and patient.
+- Pharmacists update an item with `PATCH /pharmacy/prescriptions/{prescription_id}/status`. Dispensed items appear at `GET /pharmacy/history`.
+- Patients see their grouped prescription items and current statuses at `GET /patients/me/prescriptions`.
+
+## Billing
+
+- Completing a consultation creates a due invoice for the doctor's consultation fee, payable within seven days.
+- Patients list invoices at `GET /invoices` and simulate payment with `POST /invoices/{invoice_id}/pay` using `cash`, `card`, or `upi`.
+- Admin billing totals are available at `GET /admin/billing/totals`.
+
+## Notifications and analytics
+
+- `GET /notifications?limit=50` lists the signed-in user's notifications. Mark one read with `PATCH /notifications/{notification_id}/read`.
+- Booking notifies the patient and doctor; prescription issuance and invoice creation notify the patient.
+- Admins can read `GET /admin/analytics`: visits by week for the last eight weeks, all-time paid revenue, doctor appointment load for the next seven days, and new patients from the last seven days.
+
+Run the backend tests with:
+
+```powershell
+pytest
+```

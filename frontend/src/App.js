@@ -1,0 +1,1108 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Bell,
+  CalendarDays,
+  ClipboardList,
+  HeartPulse,
+  Home,
+  LogOut,
+  Pill,
+  Stethoscope,
+  Users,
+} from "lucide-react";
+import axios from "axios";
+
+const API_BASE = process.env.REACT_APP_API_URL || "http://127.0.0.1:8000";
+
+const ROLES = [
+  {
+    key: "patient",
+    label: "Patient",
+    nav: [
+      ["overview", "Overview"],
+      ["book", "Book appointment"],
+      ["track", "My appointments"],
+      ["queue", "Queue"],
+      ["history", "Medical history"],
+      ["rx", "Prescriptions"],
+      ["bill", "Billing"],
+      ["notif", "Notifications"],
+      ["profile", "Profile"],
+    ],
+  },
+  {
+    key: "doctor",
+    label: "Doctor",
+    nav: [
+      ["today", "Appointments"],
+      ["queue", "Patient queue"],
+      ["patients", "Patient history"],
+      ["consult", "Consultation"],
+    ],
+  },
+  {
+    key: "admin",
+    label: "Admin",
+    nav: [
+      ["stats", "Analytics"],
+      ["patients", "Patients"],
+      ["staff", "Doctors and staff"],
+      ["sched", "Schedules"],
+      ["appts", "Appointments"],
+      ["bill", "Billing"],
+      ["settings", "Settings"],
+    ],
+  },
+  {
+    key: "pharm",
+    label: "Pharmacist",
+    authRole: "pharmacist",
+    nav: [
+      ["queue", "Prescription queue"],
+      ["search", "Dispensing history"],
+    ],
+  },
+];
+
+const ICONS = {
+  overview: Home,
+  book: CalendarDays,
+  track: ClipboardList,
+  queue: ClipboardList,
+  history: HeartPulse,
+  rx: Pill,
+  today: Home,
+  patients: Users,
+  consult: Stethoscope,
+  stats: Home,
+  staff: Users,
+  sched: CalendarDays,
+  appts: ClipboardList,
+  bill: ClipboardList,
+  settings: ClipboardList,
+  notif: Bell,
+  profile: Users,
+  search: ClipboardList,
+};
+
+const EMPTY_DATA = {
+  doctors: [],
+  patients: [],
+  staff: [],
+  appointments: [],
+  prescriptions: [],
+  invoices: [],
+  notifications: [],
+  history: [],
+  queue: [],
+  schedules: [],
+  leaves: [],
+  stats: null,
+  billing: null,
+  settings: null,
+  profile: null,
+};
+
+function api(method, path, body, token, params) {
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  return axios({
+    method,
+    url: `${API_BASE}${path}`,
+    headers,
+    data: body,
+    params,
+  }).then((response) => response.data);
+}
+
+function apiError(error) {
+  return error.response?.data?.detail || error.message || "Request failed.";
+}
+
+function localDate(value = new Date()) {
+  const offset = value.getTimezoneOffset() * 60000;
+  return new Date(value.getTime() - offset).toISOString().slice(0, 10);
+}
+
+function displayDate(value) {
+  return value ? new Date(`${String(value).slice(0, 10)}T00:00:00`).toLocaleDateString() : "—";
+}
+
+function displayTime(value) {
+  return value ? String(value).slice(0, 5) : "—";
+}
+
+function displayStatus(value) {
+  return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function money(value) {
+  return new Intl.NumberFormat(undefined, { style: "currency", currency: "INR" }).format(Number(value || 0));
+}
+
+function Logo() {
+  return (
+    <a className="logo" href="#home">
+      <span className="logo-mark"><HeartPulse size={21} /></span>
+      Clinova
+    </a>
+  );
+}
+
+function Button({ children, variant = "", size = "", ...props }) {
+  return <button className={`btn ${variant} ${size}`.trim()} {...props}>{children}</button>;
+}
+
+function Status({ children }) {
+  const value = String(children || "");
+  const tone = ["confirmed", "checked_in", "completed", "dispensed", "paid"].includes(value)
+    ? "ok"
+    : ["waiting", "pending", "preparing", "notified"].includes(value)
+      ? "wn"
+      : value === "due" || value === "cancelled"
+        ? "er"
+        : "in";
+  return <span className={`badge ${tone}`}>{displayStatus(value)}</span>;
+}
+
+function Card({ children, className = "" }) {
+  return <section className={`card ${className}`}>{children}</section>;
+}
+
+function Empty({ message = "No records found." }) {
+  return <Card><p className="muted">{message}</p></Card>;
+}
+
+function Table({ columns, rows, empty = "No records found." }) {
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+        <tbody>
+          {rows.length ? rows.map((row, index) => (
+            <tr key={row.key || index}>{row.cells.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>
+          )) : <tr><td className="empty" colSpan={columns.length}>{empty}</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Metric({ value, label }) {
+  return <div className="card"><b>{value}</b><span>{label}</span></div>;
+}
+
+function App() {
+  const [route, setRoute] = useState(() => window.location.hash.slice(1) || "home");
+  const [token, setToken] = useState(() => localStorage.getItem("token"));
+  const [user, setUser] = useState(null);
+  const [data, setData] = useState(EMPTY_DATA);
+  const [toast, setToast] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [loginPhone, setLoginPhone] = useState("");
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginCode, setLoginCode] = useState("");
+  const [loginOtpSent, setLoginOtpSent] = useState(false);
+  const [selectedDoctor, setSelectedDoctor] = useState("");
+  const [selectedDate, setSelectedDate] = useState("");
+  const [selectedSlot, setSelectedSlot] = useState("");
+  const [availableSlots, setAvailableSlots] = useState([]);
+  const [search, setSearch] = useState("");
+  const [selectedPatient, setSelectedPatient] = useState(null);
+  const [consultationAppointment, setConsultationAppointment] = useState(null);
+  const [activeConsultation, setActiveConsultation] = useState(null);
+  const [prescriptionConsultationId, setPrescriptionConsultationId] = useState(null);
+
+  const [portal, page] = route.split("-");
+  const role = ROLES.find((item) => item.key === portal);
+  const doctorProfile = data.doctors.find((doctor) => doctor.user_id === user?.id);
+
+  const changeData = (key, value) => {
+    setData((current) => ({ ...current, [key]: value }));
+  };
+  const notify = useCallback((message) => setToast(message), []);
+
+  useEffect(() => {
+    const updateRoute = () => setRoute(window.location.hash.slice(1) || "home");
+    window.addEventListener("hashchange", updateRoute);
+    return () => window.removeEventListener("hashchange", updateRoute);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timeout = window.setTimeout(() => setToast(""), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+
+  useEffect(() => {
+    if (!token) {
+      setUser(null);
+      return;
+    }
+    api("get", "/auth/me", undefined, token)
+      .then(setUser)
+      .catch(async () => {
+        const rt = localStorage.getItem("refresh_token");
+        if (rt) {
+          try {
+            const data = await api("post", "/auth/refresh", { refresh_token: rt });
+            localStorage.setItem("token", data.access_token);
+            localStorage.setItem("refresh_token", data.refresh_token);
+            setToken(data.access_token);
+            const u = await api("get", "/auth/me", undefined, data.access_token);
+            setUser(u);
+            return;
+          } catch (e) { /* fall through */ }
+        }
+        localStorage.removeItem("token");
+        localStorage.removeItem("refresh_token");
+        setToken(null);
+        setData(EMPTY_DATA);
+        setToast("Your session expired. Please sign in again.");
+      });
+  }, [token]);
+
+  const loadPageData = async () => {
+    if (!token || !role || (role.authRole || role.key) !== user?.role) return;
+    setLoading(true);
+    try {
+      if (role.key === "patient") {
+        if (page === "overview") {
+          const [profile, appointments, prescriptions, invoices, notifications, queue, doctors] = await Promise.all([
+            api("get", "/patients/me/profile", undefined, token),
+            api("get", "/appointments", undefined, token, { scope: "upcoming" }),
+            api("get", "/patients/me/prescriptions", undefined, token),
+            api("get", "/invoices", undefined, token),
+            api("get", "/notifications", undefined, token, { limit: 5 }),
+            api("get", "/appointments/queue", undefined, token),
+            api("get", "/doctors"),
+          ]);
+          setData((current) => ({ ...current, profile, appointments, prescriptions, invoices, notifications, queue, doctors }));
+        } else if (page === "book") {
+          changeData("doctors", await api("get", "/doctors"));
+        } else if (page === "track") {
+          changeData("appointments", await api("get", "/appointments", undefined, token));
+          changeData("doctors", await api("get", "/doctors"));
+        } else if (page === "queue") {
+          changeData("queue", await api("get", "/appointments/queue", undefined, token));
+        } else if (page === "history") {
+          changeData("history", await api("get", "/patients/me/history", undefined, token));
+        } else if (page === "rx") {
+          changeData("prescriptions", await api("get", "/patients/me/prescriptions", undefined, token));
+        } else if (page === "bill") {
+          changeData("invoices", await api("get", "/invoices", undefined, token));
+        } else if (page === "notif") {
+          changeData("notifications", await api("get", "/notifications", undefined, token));
+        } else if (page === "profile") {
+          changeData("profile", await api("get", "/patients/me/profile", undefined, token));
+        }
+      } else if (role.key === "doctor") {
+        const [appointments, doctors] = await Promise.all([
+          api("get", "/appointments", undefined, token, { scope: page === "today" ? "today" : "upcoming" }),
+          api("get", "/doctors"),
+        ]);
+        setData((current) => ({ ...current, appointments, doctors }));
+        const ownDoctor = doctors.find((doctor) => doctor.user_id === user.id);
+        if (page === "queue" && ownDoctor) {
+          changeData("queue", await api("get", `/doctors/${ownDoctor.id}/queue`, undefined, token, { date: localDate() }));
+        } else if (page === "patients") {
+          changeData("patients", appointments);
+        }
+      } else if (role.key === "admin") {
+        if (page === "stats") {
+          changeData("stats", await api("get", "/admin/analytics", undefined, token));
+        } else if (page === "patients") {
+          changeData("patients", await api("get", "/admin/patients", undefined, token));
+        } else if (page === "staff") {
+          const [doctors, staff] = await Promise.all([
+            api("get", "/admin/doctors", undefined, token),
+            api("get", "/admin/staff", undefined, token),
+          ]);
+          setData((current) => ({ ...current, doctors, staff }));
+        } else if (page === "sched") {
+          changeData("doctors", await api("get", "/admin/doctors", undefined, token));
+        } else if (page === "appts") {
+          const [appointments, patients, doctors] = await Promise.all([
+            api("get", "/appointments", undefined, token),
+            api("get", "/admin/patients", undefined, token),
+            api("get", "/admin/doctors", undefined, token),
+          ]);
+          setData((current) => ({ ...current, appointments, patients, doctors }));
+        } else if (page === "bill") {
+          changeData("billing", await api("get", "/admin/billing/totals", undefined, token));
+        } else if (page === "settings") {
+          changeData("settings", await api("get", "/admin/clinic-settings", undefined, token));
+        }
+      } else if (role.key === "pharm") {
+        const endpoint = page === "search" ? "/pharmacy/history" : "/pharmacy/queue";
+        const prescriptions = await api("get", endpoint, undefined, token, search ? { search } : undefined);
+        changeData("prescriptions", prescriptions);
+      }
+    } catch (error) {
+      notify(apiError(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadPageData();
+  }, [portal, page, token, user?.id, search]);
+
+  useEffect(() => {
+    if (portal !== "patient" || page !== "book" || !selectedDoctor || !selectedDate) {
+      setAvailableSlots([]);
+      return;
+    }
+    api("get", `/doctors/${selectedDoctor}/slots`, undefined, undefined, { date: selectedDate })
+      .then((response) => setAvailableSlots(response.slots || []))
+      .catch((error) => notify(apiError(error)));
+  }, [portal, page, selectedDoctor, selectedDate]);
+
+  const runAction = async (action, successMessage) => {
+    setLoading(true);
+    try {
+      await action();
+      if (successMessage) notify(successMessage);
+      await loadPageData();
+      return true;
+    } catch (error) {
+      notify(apiError(error));
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const login = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    try {
+      const response = await api("post", "/auth/login", { email: loginEmail, password: loginPassword });
+      localStorage.setItem("token", response.access_token);
+      localStorage.setItem("refresh_token", response.refresh_token);
+      setToken(response.access_token);
+      setUser(null);
+      setData(EMPTY_DATA);
+      window.location.hash = `${page}-${ROLES.find((r) => r.key === page).nav[0][0]}`;
+    } catch (error) {
+      notify(apiError(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sendOtp = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    try {
+      await api("post", "/auth/send-otp", { phone: loginPhone });
+      setLoginOtpSent(true);
+      notify("OTP sent. Check the backend terminal while in development.");
+    } catch (error) {
+      notify(apiError(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtp = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    try {
+      const response = await api("post", "/auth/verify-otp", { phone: loginPhone, code: loginCode });
+      localStorage.setItem("token", response.access_token);
+      localStorage.setItem("refresh_token", response.refresh_token);
+      setToken(response.access_token);
+      setUser(null);
+      setData(EMPTY_DATA);
+      window.location.hash = "patient-overview";
+    } catch (error) {
+      notify(apiError(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const logout = () => {
+    localStorage.removeItem("token");
+    setToken(null);
+    setUser(null);
+    setData(EMPTY_DATA);
+    window.location.hash = "home";
+  };
+
+  const bookingSubmit = (event) => {
+    event.preventDefault();
+    if (!selectedDoctor || !selectedDate || !selectedSlot) {
+      notify("Choose a doctor, date, and available time.");
+      return;
+    }
+    const form = new FormData(event.currentTarget);
+    runAction(async () => {
+      await api("post", "/appointments", {
+        doctor_id: Number(selectedDoctor),
+        appointment_date: selectedDate,
+        start_time: selectedSlot,
+        reason: form.get("reason") || null,
+      }, token);
+      setSelectedSlot("");
+      setAvailableSlots((slots) => slots.filter((slot) => slot !== selectedSlot));
+    }, "Appointment booked.");
+  };
+
+  const cancelAppointment = (appointmentId) => runAction(
+    () => api("delete", `/appointments/${appointmentId}`, undefined, token),
+    "Appointment cancelled.",
+  );
+
+  const payInvoice = (invoiceId) => runAction(
+    () => api("post", `/invoices/${invoiceId}/pay`, { method: "upi" }, token),
+    "Payment recorded.",
+  );
+
+  const markRead = (notificationId) => runAction(
+    () => api("patch", `/notifications/${notificationId}/read`, {}, token),
+    "Notification marked as read.",
+  );
+
+  const startConsultation = async (appointmentId) => {
+    const succeeded = await runAction(async () => {
+      const consultation = await api("post", `/appointments/${appointmentId}/consultation/start`, {}, token);
+      setActiveConsultation(consultation);
+      setConsultationAppointment(appointmentId);
+    }, "Consultation started.");
+    if (succeeded) setConsultationAppointment(appointmentId);
+  };
+
+  const completeConsultation = (event) => {
+    event.preventDefault();
+    if (!activeConsultation || !consultationAppointment) return;
+    const form = new FormData(event.currentTarget);
+    runAction(async () => {
+      const completed = await api("put", `/appointments/${consultationAppointment}/consultation`, {
+        notes: form.get("notes") || null,
+        diagnosis: form.get("diagnosis") || null,
+        lab_recommendations: form.get("lab_recommendations") || null,
+        follow_up_date: form.get("follow_up_date") || null,
+      }, token);
+      setPrescriptionConsultationId(completed.id);
+      setActiveConsultation(null);
+      setConsultationAppointment(null);
+    }, "Consultation completed.");
+  };
+
+  const appointmentRows = (items, adminMode = false) => {
+    const patientNames = new Map(data.patients.map((item) => [item.id, item.full_name]));
+    const doctorNames = new Map(data.doctors.map((item) => [item.id, item.full_name]));
+    return items.map((item) => ({
+      key: item.id,
+      cells: [
+        `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
+        adminMode ? patientNames.get(item.patient_id) || `Patient #${item.patient_id}` : doctorNames.get(item.doctor_id) || `Doctor #${item.doctor_id}`,
+        <Status key="status">{item.status}</Status>,
+        adminMode && item.status === "confirmed"
+          ? <Button key="checkin" size="small" onClick={() => runAction(
+            () => api("post", `/admin/appointments/${item.id}/check-in`, {}, token),
+            "Patient checked in.",
+          )}>Check in</Button>
+          : item.status === "confirmed" && portal === "patient"
+            ? <Button key="cancel" variant="ghost" size="small" onClick={() => cancelAppointment(item.id)}>Cancel</Button>
+            : null,
+      ],
+    }));
+  };
+
+  const renderHome = () => (
+    <div className="home">
+      <nav className="home-nav"><Logo /><span>Choose your portal to sign in</span></nav>
+      <section className="hero">
+        <div>
+          <h1>Clinova clinic portal</h1>
+          <p>Sign in to access your clinic account and records.</p>
+        </div>
+      </section>
+      <section className="portals">
+        {ROLES.map((item) => (
+          <a className="role-card" href={`#login-${item.key}`} key={item.key}>
+            <span className="avatar role-avatar">{item.label[0]}</span>
+            <h3>{item.label}</h3>
+            <b className="teal-text">Sign in</b>
+          </a>
+        ))}
+      </section>
+    </div>
+  );
+
+  const renderLogin = () => {
+    const loginRole = ROLES.find((item) => item.key === page);
+    if (!loginRole) return renderHome();
+    const isPatient = loginRole.key === "patient";
+    return (
+      <div className="login-page">
+        <section className="login-intro">
+          <Logo />
+          <h1>{loginRole.label} sign in</h1>
+          <p>Use your registered clinic account.</p>
+        </section>
+        <form className="login-form" onSubmit={isPatient ? (loginOtpSent ? verifyOtp : sendOtp) : login}>
+          {isPatient ? (
+            <>
+              <label>Mobile number
+                <input type="tel" autoComplete="tel" required value={loginPhone} onChange={(event) => setLoginPhone(event.target.value)} />
+              </label>
+              {loginOtpSent && <label>6-digit OTP
+                <input
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength="6"
+                  pattern="[0-9]{6}"
+                  required
+                  value={loginCode}
+                  onChange={(event) => setLoginCode(event.target.value)}
+                />
+              </label>}
+              <Button type="submit" disabled={loading || !loginPhone || (loginOtpSent && loginCode.length !== 6)}>
+                {loading ? "Please wait…" : loginOtpSent ? "Verify and continue" : "Send OTP"}
+              </Button>
+              {loginOtpSent && <button className="link-button" type="button" onClick={() => { setLoginOtpSent(false); setLoginCode(""); }}>Use a different number</button>}
+            </>
+          ) : (
+            <>
+              <label>Email
+                <input type="email" autoComplete="username" required value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} />
+              </label>
+              <label>Password
+                <input type="password" autoComplete="current-password" required value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} />
+              </label>
+              <Button type="submit" disabled={loading}>{loading ? "Signing in…" : "Sign in"}</Button>
+            </>
+          )}
+          <p className="switch-portals">
+            Other portals: {ROLES.filter((item) => item.key !== loginRole.key).map((item) => (
+              <a href={`#login-${item.key}`} key={item.key}>{item.label}</a>
+            ))}
+            <a href="#home">Home</a>
+          </p>
+        </form>
+      </div>
+    );
+  };
+
+  const renderPatientPage = () => {
+    const upcoming = data.appointments.filter((item) => !["cancelled", "completed"].includes(item.status));
+    const activePrescriptions = data.prescriptions.flatMap((group) => group.medicines || []).filter((item) => item.status !== "dispensed").length;
+    const dueAmount = data.invoices.filter((invoice) => invoice.status === "due").reduce((sum, invoice) => sum + Number(invoice.total_amount), 0);
+
+    if (page === "overview") return <>
+      <div className="metrics">
+        <Metric value={upcoming.length} label="Upcoming appointments" />
+        <Metric value={activePrescriptions} label="Active prescriptions" />
+        <Metric value={money(dueAmount)} label="Outstanding invoices" />
+      </div>
+      <Card><h3>Upcoming appointments</h3><Table
+        columns={["Date and time", "Doctor", "Status"]}
+        rows={appointmentRows(upcoming)}
+      /></Card>
+      <Card><h3>Queue</h3><Table columns={["Doctor", "Token", "Position", "Status"]} rows={data.queue.map((item) => ({
+        key: item.appointment_id,
+        cells: [item.doctor_name, item.token_no, item.queue_position, <Status key="queue-status">{item.status}</Status>],
+      }))} /></Card>
+    </>;
+
+    if (page === "book") return <Card><h3>Book an appointment</h3>
+      {!data.doctors.length ? <Empty message="No active doctors are available." /> : (
+        <form onSubmit={bookingSubmit}>
+          <div className="form-grid">
+            <label>Doctor
+              <select required value={selectedDoctor} onChange={(event) => { setSelectedDoctor(event.target.value); setSelectedSlot(""); }}>
+                <option value="">Select a doctor</option>
+                {data.doctors.map((doctor) => <option value={doctor.id} key={doctor.id}>{doctor.full_name} — {doctor.specialty}</option>)}
+              </select>
+            </label>
+            <label>Date
+              <input type="date" min={localDate()} required value={selectedDate} onChange={(event) => { setSelectedDate(event.target.value); setSelectedSlot(""); }} />
+            </label>
+          </div>
+          {selectedDoctor && <div className="chips">
+            {availableSlots.length ? availableSlots.map((slot) => (
+              <button type="button" className={selectedSlot === slot ? "selected" : ""} key={slot} onClick={() => setSelectedSlot(slot)}>{slot}</button>
+            )) : <p className="muted">No available times for this date.</p>}
+          </div>}
+          <label>Reason for visit
+            <textarea name="reason" maxLength="255" rows="3" />
+          </label>
+          <Button type="submit" disabled={loading || !selectedSlot}>Book appointment</Button>
+        </form>
+      )}
+    </Card>;
+
+    if (page === "track") return <Card><h3>My appointments</h3>
+      <Table columns={["Date and time", "Doctor", "Status", "Action"]} rows={appointmentRows(data.appointments)} />
+    </Card>;
+
+    if (page === "queue") return <Card><h3>My queue</h3>
+      <Table columns={["Doctor", "Date", "Token", "Position", "Patients ahead", "Status"]} rows={data.queue.map((item) => ({
+        key: item.appointment_id,
+        cells: [item.doctor_name, displayDate(item.appointment_date), item.token_no, item.queue_position, item.patients_ahead, <Status key="status">{item.status}</Status>],
+      }))} />
+    </Card>;
+
+    if (page === "history") return <Card><h3>Consultation history</h3>
+      <Table columns={["Date", "Diagnosis", "Notes", "Lab recommendations", "Follow-up"]} rows={data.history.map((item) => ({
+        key: item.id,
+        cells: [displayDate(item.appointment_date), item.diagnosis || "—", item.notes || "—", item.lab_recommendations || "—", displayDate(item.follow_up_date)],
+      }))} />
+    </Card>;
+
+    if (page === "rx") return data.prescriptions.length ? data.prescriptions.map((group) => (
+      <Card key={group.consultation_id}>
+        <h3>{displayDate(group.appointment_date)} · {group.doctor_name}</h3>
+        {(group.medicines || []).map((medicine) => <div className="row" key={medicine.prescription_id}>
+          <span><b>{medicine.medicine_name}</b> {medicine.strength || ""}<br /><small>{medicine.dosage}{medicine.duration_days ? ` · ${medicine.duration_days} days` : ""} {medicine.instructions ? ` · ${medicine.instructions}` : ""}</small></span>
+          <Status>{medicine.status}</Status>
+        </div>)}
+      </Card>
+    )) : <Empty message="No prescriptions found." />;
+
+    if (page === "bill") return <Card><h3>Invoices</h3>
+      <Table columns={["Invoice", "Issued", "Due date", "Amount", "Status", "Action"]} rows={data.invoices.map((invoice) => ({
+        key: invoice.id,
+        cells: [invoice.invoice_no, displayDate(invoice.issued_at), displayDate(invoice.due_date), money(invoice.total_amount), <Status key="status">{invoice.status}</Status>, invoice.status === "due" ? <Button key="pay" size="small" disabled={loading} onClick={() => payInvoice(invoice.id)}>Pay</Button> : "—"],
+      }))} />
+    </Card>;
+
+    if (page === "notif") return data.notifications.length ? <Card><h3>Notifications</h3>
+      {data.notifications.map((item) => <div className="row" key={item.id}>
+        <span><b>{item.title}</b><br />{item.message}<br /><small>{new Date(item.created_at).toLocaleString()}</small></span>
+        {item.is_read ? <Status>read</Status> : <Button size="small" variant="ghost" onClick={() => markRead(item.id)}>Mark read</Button>}
+      </div>)}
+    </Card> : <Empty message="No notifications." />;
+
+    if (page === "profile" && data.profile) return <Card><h3>My profile</h3>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        runAction(async () => {
+          const fields = ["full_name", "phone", "email", "date_of_birth", "gender", "blood_group", "address", "emergency_contact_name", "emergency_contact_phone"];
+          const payload = Object.fromEntries(fields.map((field) => [field, form.get(field) || null]));
+          changeData("profile", await api("patch", "/patients/me/profile", payload, token));
+        }, "Profile updated.");
+      }}>
+        <div className="form-grid">
+          {[
+            ["full_name", "Full name"],
+            ["phone", "Phone"],
+            ["email", "Email"],
+            ["date_of_birth", "Date of birth"],
+            ["gender", "Gender"],
+            ["blood_group", "Blood group"],
+            ["emergency_contact_name", "Emergency contact"],
+            ["emergency_contact_phone", "Emergency phone"],
+          ].map(([field, label]) => <label key={field}>{label}
+            <input name={field} type={field === "email" ? "email" : field === "date_of_birth" ? "date" : "text"} defaultValue={data.profile[field] || ""} />
+          </label>)}
+        </div>
+        <label>Address<textarea name="address" rows="3" defaultValue={data.profile.address || ""} /></label>
+        <Button type="submit" disabled={loading}>Save profile</Button>
+      </form>
+    </Card>;
+    return <Empty />;
+  };
+
+  const renderDoctorPage = () => {
+    if (page === "today") return <Card><h3>Appointments</h3>
+      <Table columns={["Date and time", "Patient ID", "Status"]} rows={data.appointments.map((item) => ({
+        key: item.id,
+        cells: [`${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`, item.patient_id, <Status key="status">{item.status}</Status>],
+      }))} />
+    </Card>;
+
+    if (page === "queue") return <Card><h3>Checked-in queue</h3>
+      <Table columns={["Token", "Patient", "Time", "Status"]} rows={data.queue.map((item) => ({
+        key: item.appointment_id,
+        cells: [item.token_no, item.patient_name, displayTime(item.start_time), <Status key="status">{item.status}</Status>],
+      }))} />
+    </Card>;
+
+    if (page === "patients") return <>
+      <Card><h3>Patients from my appointments</h3>
+        <Table columns={["Patient ID", "Appointment", "History"]} rows={[...new Map(data.appointments.map((item) => [item.patient_id, item])).values()].map((item) => ({
+          key: item.patient_id,
+          cells: [item.patient_id, displayDate(item.appointment_date), <Button key="history" size="small" onClick={() => runAction(
+            async () => {
+              const history = await api("get", `/patients/${item.patient_id}/history`, undefined, token);
+              setSelectedPatient(item.patient_id);
+              changeData("history", history);
+            },
+            null,
+          )}>View history</Button>],
+        }))} />
+      </Card>
+      {selectedPatient && <Card><h3>Patient #{selectedPatient} history</h3>
+        <Table columns={["Date", "Diagnosis", "Notes", "Lab recommendations", "Follow-up"]} rows={data.history.map((item) => ({
+          key: item.id,
+          cells: [displayDate(item.appointment_date), item.diagnosis || "—", item.notes || "—", item.lab_recommendations || "—", displayDate(item.follow_up_date)],
+        }))} />
+      </Card>}
+    </>;
+
+    if (page === "consult") {
+      const ready = data.appointments.filter((item) => ["checked_in", "in_consultation"].includes(item.status));
+      return <>
+        <Card><h3>Checked-in appointments</h3>
+          <Table columns={["Appointment", "Patient ID", "Status", "Action"]} rows={ready.map((item) => ({
+            key: item.id,
+            cells: [`${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`, item.patient_id, <Status key="status">{item.status}</Status>, item.status === "checked_in"
+              ? <Button key="start" size="small" onClick={() => startConsultation(item.id)}>Start consultation</Button>
+              : <div key="consult-actions" className="actions">
+                {item.status === "in_consultation" && <Button size="small" onClick={() => runAction(async () => {
+                  const consultation = await api("get", `/appointments/${item.id}/consultation`, undefined, token);
+                  setActiveConsultation(consultation);
+                  setConsultationAppointment(item.id);
+                }, "Consultation loaded.")}>Continue</Button>}
+                {item.status === "completed" && <Button variant="ghost" size="small" onClick={() => runAction(async () => {
+                  const consultation = await api("get", `/appointments/${item.id}/consultation`, undefined, token);
+                  setPrescriptionConsultationId(consultation.id);
+                }, "Consultation loaded for prescription.")}>Add prescription</Button>}
+              </div>],
+          }))} />
+        </Card>
+        {activeConsultation && <Card><h3>Consultation notes</h3>
+          <form onSubmit={completeConsultation}>
+            <label>Diagnosis<input name="diagnosis" maxLength="255" /></label>
+            <label>Notes<textarea name="notes" rows="4" /></label>
+            <label>Lab recommendations<textarea name="lab_recommendations" rows="3" /></label>
+            <label>Follow-up date<input type="date" name="follow_up_date" min={localDate()} /></label>
+            <Button type="submit" disabled={loading}>Save and complete</Button>
+          </form>
+        </Card>}
+        {prescriptionConsultationId && <Card><h3>Add medicine</h3>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const formElement = event.currentTarget;
+            runAction(async () => {
+              await api("post", `/consultations/${prescriptionConsultationId}/prescriptions`, {
+                items: [{
+                  medicine_name: form.get("medicine_name"),
+                  strength: form.get("strength") || null,
+                  dosage: form.get("dosage"),
+                  duration_days: form.get("duration_days") ? Number(form.get("duration_days")) : null,
+                  instructions: form.get("instructions") || null,
+                }],
+              }, token);
+              formElement.reset();
+            }, "Prescription issued.");
+          }}>
+            <div className="form-grid">
+              <label>Medicine<input name="medicine_name" maxLength="150" required /></label>
+              <label>Strength<input name="strength" maxLength="50" /></label>
+              <label>Dosage<input name="dosage" maxLength="50" required /></label>
+              <label>Duration (days)<input name="duration_days" type="number" min="1" /></label>
+            </div>
+            <label>Instructions<input name="instructions" maxLength="255" /></label>
+            <Button type="submit" disabled={loading}>Issue prescription</Button>
+          </form>
+        </Card>}
+      </>;
+    }
+    return <Empty />;
+  };
+
+  const renderAdminPage = () => {
+    if (page === "stats" && data.stats) {
+      const monday = new Date();
+      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+      const thisWeek = data.stats.visits_per_week.find((item) => item.week_start === localDate(monday));
+      return <>
+        <div className="metrics">
+          <Metric value={thisWeek?.count ?? 0} label="Completed visits this week" />
+          <Metric value={money(data.stats.revenue)} label="Paid revenue" />
+          <Metric value={data.stats.new_patients} label="New patients (7 days)" />
+        </div>
+        <Card><h3>Doctor load · next 7 days</h3>
+          <Table columns={["Doctor", "Appointments"]} rows={data.stats.doctor_load.map((item) => ({
+            key: item.doctor_id,
+            cells: [item.doctor_name, item.appointments],
+          }))} />
+        </Card>
+        <Card><h3>Visits per week</h3>
+          <Table columns={["Week starting", "Completed visits"]} rows={data.stats.visits_per_week.map((item) => ({
+            key: item.week_start,
+            cells: [displayDate(item.week_start), item.count],
+          }))} />
+        </Card>
+      </>;
+    }
+
+    if (page === "patients") return <Card><h3>Patients</h3>
+      <Table columns={["Name", "Phone", "Email", "Date of birth", "Active"]} rows={data.patients.map((item) => ({
+        key: item.id,
+        cells: [item.full_name, item.phone, item.email || "—", displayDate(item.date_of_birth), item.is_active ? "Yes" : "No"],
+      }))} />
+    </Card>;
+
+    if (page === "staff") return <>
+      <Card><h3>Doctors</h3><Table columns={["Name", "Specialty", "Email", "Fee", "Active"]} rows={data.doctors.map((item) => ({
+        key: item.id,
+        cells: [item.full_name, item.specialty, item.email, money(item.consultation_fee), item.is_active ? "Yes" : "No"],
+      }))} /></Card>
+      <Card><h3>Staff</h3><Table columns={["Name", "Role", "Email", "Phone", "Active"]} rows={data.staff.map((item) => ({
+        key: item.id,
+        cells: [item.full_name, item.staff_role, item.email || "—", item.phone || "—", item.is_active ? "Yes" : "No"],
+      }))} /></Card>
+    </>;
+
+    if (page === "sched") return <ScheduleManager
+      token={token}
+      doctors={data.doctors}
+      loading={loading}
+      notify={notify}
+      runAction={runAction}
+    />;
+
+    if (page === "appts") return <Card><h3>Appointments</h3>
+      <Table columns={["Date and time", "Patient", "Doctor", "Status", "Action"]} rows={data.appointments.map((item) => ({
+        key: item.id,
+        cells: [
+          `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
+          data.patients.find((patient) => patient.id === item.patient_id)?.full_name || `Patient #${item.patient_id}`,
+          data.doctors.find((doctor) => doctor.id === item.doctor_id)?.full_name || `Doctor #${item.doctor_id}`,
+          <Status key="status">{item.status}</Status>,
+          item.status === "confirmed" ? <Button key="checkin" size="small" onClick={() => runAction(
+            () => api("post", `/admin/appointments/${item.id}/check-in`, {}, token),
+            "Patient checked in.",
+          )}>Check in</Button> : "—",
+        ],
+      }))} />
+    </Card>;
+
+    if (page === "bill" && data.billing) return <>
+      <div className="metrics">
+        <Metric value={data.billing.invoice_count} label="Invoices" />
+        <Metric value={money(data.billing.total_invoiced)} label="Total invoiced" />
+        <Metric value={money(data.billing.paid_total)} label="Paid" />
+        <Metric value={money(data.billing.due_total)} label="Due" />
+      </div>
+    </>;
+
+    if (page === "settings" && data.settings) return <Card><h3>Clinic settings</h3>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const payload = {
+          clinic_name: form.get("clinic_name"),
+          address: form.get("address") || null,
+          phone: form.get("phone") || null,
+          opening_time: form.get("opening_time"),
+          closing_time: form.get("closing_time"),
+          default_slot_minutes: Number(form.get("default_slot_minutes")),
+          reminders_enabled: form.get("reminders_enabled") === "on",
+          walkin_enabled: form.get("walkin_enabled") === "on",
+        };
+        runAction(async () => changeData("settings", await api("put", "/admin/clinic-settings", payload, token)), "Settings saved.");
+      }}>
+        <div className="form-grid">
+          <label>Clinic name<input name="clinic_name" required defaultValue={data.settings.clinic_name} /></label>
+          <label>Phone<input name="phone" defaultValue={data.settings.phone || ""} /></label>
+          <label>Opening time<input name="opening_time" type="time" required defaultValue={displayTime(data.settings.opening_time)} /></label>
+          <label>Closing time<input name="closing_time" type="time" required defaultValue={displayTime(data.settings.closing_time)} /></label>
+          <label>Default slot duration (minutes)<input name="default_slot_minutes" type="number" min="1" max="240" required defaultValue={data.settings.default_slot_minutes} /></label>
+        </div>
+        <label>Address<textarea name="address" rows="3" defaultValue={data.settings.address || ""} /></label>
+        <label className="checkbox-label"><input name="reminders_enabled" type="checkbox" defaultChecked={data.settings.reminders_enabled} /> Reminders enabled</label>
+        <label className="checkbox-label"><input name="walkin_enabled" type="checkbox" defaultChecked={data.settings.walkin_enabled} /> Walk-ins enabled</label>
+        <Button type="submit" disabled={loading}>Save settings</Button>
+      </form>
+    </Card>;
+    return <Empty message="No data available." />;
+  };
+
+  const renderPharmacyPage = () => <>
+    <Card>
+      <div className="row card-heading">
+        <h3>{page === "search" ? "Dispensed prescriptions" : "Prescription queue"}</h3>
+        <input className="search-input" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search patient, medicine, or diagnosis" />
+      </div>
+      {data.prescriptions.length ? data.prescriptions.map((group) => (
+        <Card key={group.consultation_id}>
+          <h3>{group.patient_name} · {group.patient_phone || "No phone"}</h3>
+          <p className="muted">{displayDate(group.appointment_date)} {displayTime(group.start_time)} · {group.doctor_name}</p>
+          <Table columns={["Medicine", "Strength", "Dosage", "Duration", "Instructions", "Status", "Update"]} rows={group.medicines.map((item) => ({
+            key: item.prescription_id,
+            cells: [
+              item.medicine_name,
+              item.strength || "—",
+              item.dosage,
+              item.duration_days ? `${item.duration_days} days` : "—",
+              item.instructions || "—",
+              <Status key="status">{item.status}</Status>,
+              item.status !== "dispensed" ? <select key="update" aria-label={`Update ${item.medicine_name}`} value={item.status} onChange={(event) => runAction(
+                () => api("patch", `/pharmacy/prescriptions/${item.prescription_id}/status`, { status: event.target.value }, token),
+                "Prescription status updated.",
+              )}>
+                <option value="pending">Pending</option>
+                <option value="preparing">Preparing</option>
+                <option value="dispensed">Dispensed</option>
+              </select> : "—",
+            ],
+          }))} />
+        </Card>
+      )) : <p className="muted">No prescriptions found.</p>}
+    </Card>
+  </>;
+
+  if (portal === "login") return <>{renderLogin()}<div className={`toast${toast ? " visible" : ""}`} role="status">{toast}</div></>;
+  if (!role || !token) return <>{renderHome()}<div className={`toast${toast ? " visible" : ""}`} role="status">{toast}</div></>;
+  if (!user || user.role !== (role.authRole || role.key)) return <div className="login-page"><p className="muted">Loading account…</p></div>;
+
+  const activePage = role.nav.some(([key]) => key === page) ? page : role.nav[0][0];
+  const PageIcon = ICONS[activePage] || ClipboardList;
+  const pageTitle = role.nav.find(([key]) => key === activePage)[1];
+  const unreadCount = data.notifications.filter((item) => !item.is_read).length;
+  const renderPage = role.key === "patient"
+    ? renderPatientPage
+    : role.key === "doctor"
+      ? renderDoctorPage
+      : role.key === "admin"
+        ? renderAdminPage
+        : renderPharmacyPage;
+
+  return (
+    <div className="dashboard">
+      <aside className="sidebar">
+        <Logo />
+        <nav>{role.nav.map(([key, label]) => {
+          const NavIcon = ICONS[key] || ClipboardList;
+          return <a className={key === activePage ? "active" : ""} href={`#${portal}-${key}`} key={key}><NavIcon size={17} />{label}</a>;
+        })}</nav>
+        <button className="sign-out" onClick={logout}><LogOut size={17} />Sign out</button>
+      </aside>
+      <section className="dashboard-main">
+        <header className="topbar">
+          <h2><PageIcon size={21} />{pageTitle}</h2>
+          <div className="topbar-actions">
+            {loading && <span className="muted">Loading…</span>}
+            {role.key === "patient" && <button className="icon-button" aria-label={`Notifications, ${unreadCount} unread`} onClick={() => { window.location.hash = "patient-notif"; }}><Bell size={18} /></button>}
+            <i className="avatar" title={user.full_name}>{user.full_name.charAt(0).toUpperCase()}</i>
+          </div>
+        </header>
+        <main className="page-content">{renderPage()}</main>
+      </section>
+      <div className={`toast${toast ? " visible" : ""}`} role="status">{toast}</div>
+    </div>
+  );
+}
+
+function ScheduleManager({ token, doctors, loading, notify, runAction }) {
+  const [doctorId, setDoctorId] = useState("");
+  const [schedules, setSchedules] = useState([]);
+  const [leaves, setLeaves] = useState([]);
+
+  useEffect(() => {
+    if (!doctorId) {
+      setSchedules([]);
+      setLeaves([]);
+      return;
+    }
+    Promise.all([
+      api("get", `/admin/doctors/${doctorId}/schedules`, undefined, token),
+      api("get", `/admin/doctors/${doctorId}/leaves`, undefined, token),
+    ]).then(([nextSchedules, nextLeaves]) => {
+      setSchedules(nextSchedules);
+      setLeaves(nextLeaves);
+    }).catch((error) => notify(apiError(error)));
+  }, [doctorId, token, notify]);
+
+  const saveSchedules = async (nextSchedules) => {
+    const saved = await api("put", `/admin/doctors/${doctorId}/schedules`, {
+      schedules: nextSchedules.map(({ weekday, start_time, end_time, slot_minutes, is_active }) => ({
+        weekday,
+        start_time,
+        end_time,
+        slot_minutes,
+        is_active,
+      })),
+    }, token);
+    setSchedules(saved);
+  };
+
+  return <>
+    <Card><h3>Weekly schedule</h3>
+      <label>Doctor<select value={doctorId} onChange={(event) => setDoctorId(event.target.value)}>
+        <option value="">Select a doctor</option>
+        {doctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.full_name}</option>)}
+      </select></label>
+      {doctorId && <>
+        <Table columns={["Weekday", "Start", "End", "Slot minutes", "Action"]} rows={schedules.map((item) => ({
+          key: item.id,
+          cells: [
+            ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][item.weekday],
+            displayTime(item.start_time),
+            displayTime(item.end_time),
+            item.slot_minutes,
+            <Button key="remove" size="small" variant="ghost" onClick={() => runAction(async () => {
+              const next = schedules.filter((schedule) => schedule.id !== item.id);
+              await saveSchedules(next);
+            }, "Schedule updated.")}>Remove</Button>,
+          ],
+        }))} />
+        <form className="form-grid" onSubmit={(event) => {
+          event.preventDefault();
+          const formElement = event.currentTarget;
+          const form = new FormData(event.currentTarget);
+          const schedule = {
+            weekday: Number(form.get("weekday")),
+            start_time: form.get("start_time"),
+            end_time: form.get("end_time"),
+            slot_minutes: Number(form.get("slot_minutes")),
+            is_active: true,
+          };
+          runAction(async () => {
+            await saveSchedules([...schedules, schedule]);
+            formElement.reset();
+          }, "Schedule saved.");
+        }}>
+          <label>Weekday<select name="weekday">{["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((day, index) => <option value={index} key={day}>{day}</option>)}</select></label>
+          <label>Start<input name="start_time" type="time" required /></label>
+          <label>End<input name="end_time" type="time" required /></label>
+          <label>Slot minutes<input name="slot_minutes" type="number" min="1" max="240" required /></label>
+          <Button type="submit" disabled={loading}>Add schedule</Button>
+        </form>
+      </>}
+    </Card>
+    {doctorId && <Card><h3>Leave dates</h3>
+      <Table columns={["Date", "Reason", "Action"]} rows={leaves.map((item) => ({
+        key: item.id,
+        cells: [
+          displayDate(item.leave_date),
+          item.reason || "—",
+          <Button key="delete" size="small" variant="ghost" onClick={() => runAction(async () => {
+            await api("delete", `/admin/doctors/${doctorId}/leaves/${item.id}`, undefined, token);
+            setLeaves((current) => current.filter((leave) => leave.id !== item.id));
+          }, "Leave removed.")}>Remove</Button>,
+        ],
+      }))} />
+      <form className="form-grid" onSubmit={(event) => {
+        event.preventDefault();
+        const formElement = event.currentTarget;
+        const form = new FormData(event.currentTarget);
+        runAction(async () => {
+          const leave = await api("post", `/admin/doctors/${doctorId}/leaves`, {
+            leave_date: form.get("leave_date"),
+            reason: form.get("reason") || null,
+          }, token);
+          setLeaves((current) => [...current, leave]);
+          formElement.reset();
+        }, "Leave date added.");
+      }}>
+        <label>Date<input type="date" name="leave_date" min={localDate()} required /></label>
+        <label>Reason<input name="reason" maxLength="255" /></label>
+        <Button type="submit" disabled={loading}>Add leave</Button>
+      </form>
+    </Card>}
+  </>;
+}
+
+export default App;

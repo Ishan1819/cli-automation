@@ -1,0 +1,30 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+DATABASE_DIR = BACKEND_DIR / "data"
+
+
+class Settings(BaseSettings):
+    app_name: str = "Clinova API"
+    environment: str = "development"
+    secret_key: str = "change-this-development-secret"
+    database_url: str = f"sqlite:///{(DATABASE_DIR / 'clinova.db').as_posix()}"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 30
+    redis_url: str = "redis://localhost:6379/0"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,146 @@
+import re
+from types import SimpleNamespace
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from app.core.permissions import require_role
+from app.database.connection import get_db
+from app.main import app
+from app.models.user import User
+from app.models.otp_code import OtpCode
+from app.api.v1 import auth as auth_api
+from sqlalchemy import select
+
+
+@pytest.mark.parametrize("role", ["doctor", "admin", "pharmacist"])
+def test_staff_login_issues_redis_backed_tokens(auth_client, role):
+    response = auth_client.post(
+        "/auth/login",
+        json={"email": f"{role}@example.com", "password": "test-password"},
+    )
+
+    assert response.status_code == 200
+    tokens = response.json()
+    assert tokens["role"] == role
+    assert tokens["access_token"]
+    assert tokens["refresh_token"]
+
+    current_user = auth_client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    )
+    assert current_user.status_code == 200
+    assert current_user.json()["role"] == role
+
+
+def test_protected_route_returns_401_without_token_and_403_for_wrong_role(auth_client):
+    def admin_only(user: User = Depends(require_role("admin"))):
+        return {"role": user.role}
+
+    protected_app = FastAPI()
+    protected_app.add_api_route("/protected/admin", admin_only)
+    protected_app.dependency_overrides[get_db] = app.dependency_overrides[get_db]
+
+    with TestClient(protected_app) as protected_client:
+        assert protected_client.get("/protected/admin").status_code == 401
+
+        doctor_tokens = auth_client.post(
+            "/auth/login",
+            json={"email": "doctor@example.com", "password": "test-password"},
+        ).json()
+        forbidden = protected_client.get(
+            "/protected/admin",
+            headers={"Authorization": f"Bearer {doctor_tokens['access_token']}"},
+        )
+        assert forbidden.status_code == 403
+
+
+def test_patient_otp_is_single_use_and_issues_tokens(auth_client, caplog, monkeypatch):
+    monkeypatch.setattr(
+        auth_api,
+        "get_settings",
+        lambda: SimpleNamespace(secret_key="test-secret", environment="development"),
+    )
+    caplog.set_level("INFO", logger="app.api.v1.auth")
+    phone = "+919000000001"
+
+    sent = auth_client.post("/auth/send-otp", json={"phone": phone})
+    assert sent.status_code == 200
+    match = re.search(r"OTP for \S+: (\d{6})", caplog.text)
+    assert match
+
+    verified = auth_client.post(
+        "/auth/verify-otp",
+        json={"phone": phone, "code": match.group(1)},
+    )
+    assert verified.status_code == 200
+    tokens = verified.json()
+    assert tokens["role"] == "patient"
+    assert auth_client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    ).json()["role"] == "patient"
+
+    reused = auth_client.post(
+        "/auth/verify-otp",
+        json={"phone": phone, "code": match.group(1)},
+    )
+    assert reused.status_code == 401
+
+
+def test_patient_otp_does_not_claim_delivery_outside_development(
+    auth_client,
+    test_sessions,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        auth_api,
+        "get_settings",
+        lambda: SimpleNamespace(environment="production"),
+    )
+    response = auth_client.post(
+        "/auth/send-otp",
+        json={"phone": "+919000000001"},
+    )
+
+    assert response.status_code == 503
+    with test_sessions() as session:
+        assert session.scalar(select(OtpCode.id)) is None
+
+
+def test_refresh_rotates_tokens_and_revokes_old_access(auth_client):
+    tokens = auth_client.post(
+        "/auth/login",
+        json={"email": "doctor@example.com", "password": "test-password"},
+    ).json()
+
+    refreshed = auth_client.post(
+        "/auth/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+    assert refreshed.status_code == 200
+    rotated = refreshed.json()
+    assert rotated["refresh_token"] != tokens["refresh_token"]
+    assert auth_client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    ).status_code == 401
+    assert auth_client.get(
+        "/auth/me",
+        headers={"Authorization": f"Bearer {rotated['access_token']}"},
+    ).status_code == 200
+    assert auth_client.post(
+        "/auth/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    ).status_code == 401
+
+
+def test_invalid_staff_credentials_are_rejected(auth_client):
+    response = auth_client.post(
+        "/auth/login",
+        json={"email": "doctor@example.com", "password": "wrong-password"},
+    )
+
+    assert response.status_code == 401
