@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta
 from sqlalchemy import select
 
 from app.models.consultation import Consultation
+from app.models.appointment_notifications import AppointmentNotification
 from app.models.profiles import DoctorProfile
 from app.models.scheduling import Appointment, WaitlistEntry
 
@@ -69,6 +70,17 @@ def test_patient_booking_rejects_double_booking_and_can_cancel(auth_client, test
 
     booked = auth_client.post("/appointments", headers=patient_one, json=payload)
     assert booked.status_code == 201
+    with test_sessions() as session:
+        notifications = session.scalars(
+            select(AppointmentNotification).where(
+                AppointmentNotification.appointment_id == booked.json()["id"]
+            )
+        ).all()
+        assert {item.notification_type for item in notifications} == {
+            "booking_confirmation",
+            "reminder_3h",
+            "reminder_30m",
+        }
     assert auth_client.post("/appointments", headers=patient_two, json=payload).status_code == 409
     assert auth_client.get(
         f"/doctors/{doctor_id}/slots",
@@ -81,6 +93,13 @@ def test_patient_booking_rejects_double_booking_and_can_cancel(auth_client, test
     )
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
+    with test_sessions() as session:
+        statuses = session.scalars(
+            select(AppointmentNotification.status).where(
+                AppointmentNotification.appointment_id == booked.json()["id"]
+            )
+        ).all()
+        assert statuses == ["cancelled", "cancelled", "cancelled"]
     assert auth_client.get(
         f"/doctors/{doctor_id}/slots",
         params={"date": appointment_date.isoformat()},

@@ -17,6 +17,7 @@ from app.schemas.consultations import (
     ConsultationHistoryEntry,
     ConsultationResponse,
 )
+from app.services.appointment_notifications import schedule_feedback_notification
 from app.services.billing import create_consultation_invoice
 
 
@@ -186,6 +187,7 @@ def complete_consultation(
     consultation.ended_at = datetime.now()
     appointment.status = "completed"
     create_consultation_invoice(db, consultation, appointment)
+    schedule_feedback_notification(db, appointment)
     db.commit()
     db.refresh(consultation)
     return consultation

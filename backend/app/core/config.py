@@ -17,6 +17,13 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 30
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_whatsapp_number: str = ""
+    twilio_whatsapp_booking_template_sid: str = ""
+    twilio_whatsapp_reminder_template_sid: str = ""
+    twilio_whatsapp_feedback_template_sid: str = ""
+    frontend_url: str = ""
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

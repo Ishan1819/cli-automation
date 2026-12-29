@@ -16,12 +16,14 @@ from app.api.v1.appointments import router as appointments_router
 from app.api.v1.admin_analytics import router as admin_analytics_router
 from app.api.v1.billing import router as billing_router
 from app.api.v1.consultations import router as consultations_router
+from app.api.v1.feedback import router as feedback_router
 from app.api.v1.health import router as health_router
 from app.api.v1.notifications import router as notifications_router
 from app.api.v1.profiles import admin_router, patients_router
 from app.api.v1.pharmacy import router as pharmacy_router
 from app.api.v1.scheduling import router as scheduling_router
 from app.api.v1.waitlist import router as waitlist_router
+from app.api.v1.whatsapp import router as whatsapp_router
 from app.core.config import get_settings
 
 
@@ -71,8 +73,10 @@ app.include_router(patients_router)
 app.include_router(scheduling_router)
 app.include_router(appointments_router)
 app.include_router(consultations_router)
+app.include_router(feedback_router)
 app.include_router(pharmacy_router)
 app.include_router(billing_router)
 app.include_router(notifications_router)
 app.include_router(admin_analytics_router)
 app.include_router(waitlist_router)
+app.include_router(whatsapp_router)

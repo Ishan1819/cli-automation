@@ -1,16 +1,14 @@
-import hashlib
-import hmac
 import logging
-import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.permissions import get_current_user
-from app.core.security import verify_password
+from app.core.security import hash_password, verify_password
 from app.core.token_store import (
     TokenStoreUnavailable,
     consume_refresh_token,
@@ -18,15 +16,23 @@ from app.core.token_store import (
     revoke_access_token,
 )
 from app.database.connection import get_db
-from app.models.otp_code import OtpCode
+from app.models.profiles import DoctorProfile, PatientProfile, StaffProfile
 from app.models.user import User
 from app.schemas.auth import (
+    DoctorSignupRequest,
     LoginRequest,
+    PatientSignupRequest,
+    PharmacistSignupRequest,
     RefreshRequest,
     SendOtpRequest,
     TokenPairResponse,
     UserResponse,
     VerifyOtpRequest,
+)
+from app.services.patient_otp import (
+    find_active_patient,
+    issue_patient_otp,
+    verify_patient_otp,
 )
 
 
@@ -34,7 +40,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 STAFF_ROLES = {"doctor", "admin", "pharmacist"}
 OTP_LIFETIME_MINUTES = 5
-OTP_MAX_ATTEMPTS = 5
 
 
 def _issue_tokens(user: User) -> dict:
@@ -47,9 +52,115 @@ def _issue_tokens(user: User) -> dict:
         ) from exc
 
 
-def _otp_digest(phone: str, code: str) -> str:
-    key = get_settings().secret_key.encode("utf-8")
-    return hmac.new(key, f"{phone}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+def _commit_signup(db: Session):
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with that email or phone already exists",
+        ) from exc
+
+
+@router.post("/patient/signup", status_code=status.HTTP_201_CREATED)
+def signup_patient(payload: PatientSignupRequest, db: Session = Depends(get_db)):
+    user = User(
+        role="patient",
+        full_name=payload.full_name,
+        phone=payload.phone.strip(),
+        is_active=True,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    db.add(user)
+    try:
+        db.flush()
+        db.add(
+            PatientProfile(
+                user_id=user.id,
+                date_of_birth=payload.date_of_birth,
+                gender=payload.gender,
+                blood_group=payload.blood_group,
+                created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+        )
+        _commit_signup(db)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with that email or phone already exists",
+        ) from exc
+    return {"message": "Patient account created. Sign in with your phone to receive an OTP."}
+
+
+@router.post("/doctor/signup", status_code=status.HTTP_201_CREATED)
+def signup_doctor(payload: DoctorSignupRequest, db: Session = Depends(get_db)):
+    user = User(
+        role="doctor",
+        full_name=payload.full_name,
+        email=str(payload.email).lower(),
+        phone=payload.phone.strip() if payload.phone else None,
+        password_hash=hash_password(payload.password),
+        is_active=False,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    db.add(user)
+    try:
+        db.flush()
+        db.add(
+            DoctorProfile(
+                user_id=user.id,
+                specialty=payload.specialty,
+                qualification=payload.qualification,
+                experience_years=datetime.now().year - payload.experience_start_year,
+                consultation_fee=payload.consultation_fee,
+                room_no=payload.room_no,
+                is_active=False,
+                created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+        )
+        _commit_signup(db)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with that email or phone already exists",
+        ) from exc
+    return {"message": "Doctor signup submitted. An administrator must activate your account before you can sign in."}
+
+
+@router.post("/pharmacist/signup", status_code=status.HTTP_201_CREATED)
+def signup_pharmacist(payload: PharmacistSignupRequest, db: Session = Depends(get_db)):
+    user = User(
+        role="pharmacist",
+        full_name=payload.full_name,
+        email=str(payload.email).lower(),
+        phone=payload.phone.strip() if payload.phone else None,
+        password_hash=hash_password(payload.password),
+        is_active=False,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    db.add(user)
+    try:
+        db.flush()
+        db.add(
+            StaffProfile(
+                user_id=user.id,
+                staff_role="pharmacist",
+                joined_on=payload.joined_on,
+                is_active=False,
+                created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+        )
+        _commit_signup(db)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A user with that email or phone already exists",
+        ) from exc
+    return {"message": "Pharmacist signup submitted. An administrator must activate your account before you can sign in."}
 
 
 @router.post("/login", response_model=TokenPairResponse)
@@ -75,37 +186,17 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 
 @router.post("/send-otp")
 def send_otp(payload: SendOtpRequest, db: Session = Depends(get_db)):
-    phone = payload.phone.strip()
-    user = db.scalar(
-        select(User).where(
-            User.phone == phone,
-            User.role == "patient",
-            User.is_active.is_(True),
-        )
-    )
+    phone = payload.phone
+    user = find_active_patient(db, phone)
     if user:
         if get_settings().environment.casefold() != "development":
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="SMS delivery is not configured",
             )
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        db.execute(
-            update(OtpCode)
-            .where(OtpCode.phone == phone, OtpCode.used_at.is_(None))
-            .values(used_at=now)
-        )
-        db.add(
-            OtpCode(
-                phone=phone,
-                code_hash=_otp_digest(phone, code),
-                expires_at=now + timedelta(minutes=OTP_LIFETIME_MINUTES),
-                attempts=0,
-                created_at=now,
-            )
-        )
-        db.commit()
+        code = issue_patient_otp(db, phone)
+        if code is None:
+            raise HTTPException(status_code=503, detail="Unable to create a patient OTP")
         logger.info("OTP for %s: %s (development only)", phone, code)
 
     return {"message": "If an active patient account exists, an OTP was sent."}
@@ -113,24 +204,7 @@ def send_otp(payload: SendOtpRequest, db: Session = Depends(get_db)):
 
 @router.post("/verify-otp", response_model=TokenPairResponse)
 def verify_otp(payload: VerifyOtpRequest, db: Session = Depends(get_db)):
-    phone = payload.phone.strip()
-    # Accept any 6-digit OTP for now (development/testing)
-    if not payload.code.isdigit() or len(payload.code) != 6:
-        raise HTTPException(status_code=401, detail="Invalid or expired OTP")
-
-    user = db.scalar(
-        select(User).where(
-            User.phone == phone,
-            User.role == "patient",
-            User.is_active.is_(True),
-        )
-    )
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid or expired OTP")
-
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    user.last_login_at = now
-    db.commit()
+    user = verify_patient_otp(db, payload.phone, payload.code)
     return _issue_tokens(user)
 
 

@@ -139,6 +139,68 @@ function money(value) {
   return new Intl.NumberFormat(undefined, { style: "currency", currency: "INR" }).format(Number(value || 0));
 }
 
+function FeedbackPage({ token }) {
+  const [rating, setRating] = useState("");
+  const [comment, setComment] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      await api("post", "/feedback", {
+        token,
+        rating: Number(rating),
+        comment: comment.trim() || null,
+      });
+      setSubmitted(true);
+    } catch (requestError) {
+      setError(apiError(requestError));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="login-page">
+      <section className="login-intro">
+        <Logo />
+        <h1>Clinova feedback</h1>
+        <p>Tell us how your appointment went. Please do not include sensitive medical details.</p>
+      </section>
+      {submitted ? (
+        <div className="login-form">
+          <h2>Thank you for your feedback.</h2>
+        </div>
+      ) : (
+        <form className="login-form" onSubmit={submit}>
+          <h2>How was your appointment?</h2>
+          <label>Rating
+            <select required value={rating} onChange={(event) => setRating(event.target.value)}>
+              <option value="">Select a rating</option>
+              <option value="5">5 — Excellent</option>
+              <option value="4">4 — Good</option>
+              <option value="3">3 — Okay</option>
+              <option value="2">2 — Could be better</option>
+              <option value="1">1 — Poor</option>
+            </select>
+          </label>
+          <label>Comment (optional)
+            <textarea maxLength="1000" rows="5" value={comment} onChange={(event) => setComment(event.target.value)} />
+          </label>
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          <Button type="submit" disabled={loading || !token}>
+            {loading ? "Submitting…" : "Submit feedback"}
+          </Button>
+        </form>
+      )}
+    </main>
+  );
+}
+
 function Logo() {
   return (
     <a className="logo" href="#home">
@@ -203,6 +265,21 @@ function App() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginCode, setLoginCode] = useState("");
   const [loginOtpSent, setLoginOtpSent] = useState(false);
+  const [signupForm, setSignupForm] = useState({
+    full_name: "",
+    phone: "",
+    date_of_birth: "",
+    gender: "",
+    blood_group: "",
+    email: "",
+    password: "",
+    specialty: "",
+    qualification: "",
+    experience_start_year: "",
+    consultation_fee: "",
+    room_no: "",
+    joined_on: "",
+  });
   const [selectedDoctor, setSelectedDoctor] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const [selectedSlot, setSelectedSlot] = useState("");
@@ -379,6 +456,11 @@ function App() {
     setLoading(true);
     try {
       const response = await api("post", "/auth/login", { email: loginEmail, password: loginPassword });
+      const requestedRole = ROLES.find((item) => item.key === page);
+      if (response.role !== (requestedRole?.authRole || requestedRole?.key)) {
+        notify(`These credentials are not for the ${requestedRole?.label || "selected"} portal.`);
+        return;
+      }
       localStorage.setItem("token", response.access_token);
       localStorage.setItem("refresh_token", response.refresh_token);
       setToken(response.access_token);
@@ -417,6 +499,60 @@ function App() {
       setUser(null);
       setData(EMPTY_DATA);
       window.location.hash = "patient-overview";
+    } catch (error) {
+      notify(apiError(error));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const signup = async (event) => {
+    event.preventDefault();
+    setLoading(true);
+    try {
+      let endpoint;
+      let payload;
+      if (page === "patient") {
+        endpoint = "/auth/patient/signup";
+        payload = {
+          full_name: signupForm.full_name,
+          phone: signupForm.phone,
+          date_of_birth: signupForm.date_of_birth,
+          gender: signupForm.gender,
+          blood_group: signupForm.blood_group || null,
+        };
+      } else if (page === "doctor") {
+        endpoint = "/auth/doctor/signup";
+        payload = {
+          full_name: signupForm.full_name,
+          email: signupForm.email,
+          password: signupForm.password,
+          phone: signupForm.phone || null,
+          specialty: signupForm.specialty,
+          qualification: signupForm.qualification || null,
+          experience_start_year: Number(signupForm.experience_start_year),
+          consultation_fee: Number(signupForm.consultation_fee),
+          room_no: signupForm.room_no || null,
+        };
+      } else if (page === "pharm") {
+        endpoint = "/auth/pharmacist/signup";
+        payload = {
+          full_name: signupForm.full_name,
+          email: signupForm.email,
+          password: signupForm.password,
+          phone: signupForm.phone || null,
+          joined_on: signupForm.joined_on || null,
+        };
+      } else {
+        notify("Administrator accounts are provisioned by an existing administrator.");
+        return;
+      }
+      const response = await api("post", endpoint, payload);
+      if (page === "patient") setLoginPhone(signupForm.phone);
+      window.location.hash = `login-${page}`;
+      setLoginOtpSent(false);
+      setLoginCode("");
+      notify(response.message || "Account created. Sign in to continue.");
     } catch (error) {
       notify(apiError(error));
     } finally {
@@ -603,11 +739,16 @@ const WHY = [
         <h3 className="section-heading">Choose your portal</h3>
         <div className="role-cards">
           {ROLES.map((item) => (
-            <a className="role-card" href={`#login-${item.key}`} key={item.key}>
+            <div className="role-card" key={item.key}>
               <span className="avatar role-avatar">{item.label[0]}</span>
               <h3>{item.label}</h3>
-              <b className="teal-text">Sign in</b>
-            </a>
+              <a className="teal-text" href={`#login-${item.key}`}>Sign in</a>
+              {item.key !== "admin" ? (
+                <a className="teal-text" href={`#signup-${item.key}`}>Sign up</a>
+              ) : (
+                <small className="muted">Accounts are provisioned by an administrator.</small>
+              )}
+            </div>
           ))}
         </div>
       </section>
@@ -618,19 +759,113 @@ const WHY = [
   const renderLogin = () => {
     const loginRole = ROLES.find((item) => item.key === page);
     if (!loginRole) return renderHome();
+    const isSignup = portal === "signup";
     const isPatient = loginRole.key === "patient";
+    const signupField = (key) => (event) => setSignupForm((current) => ({ ...current, [key]: event.target.value }));
+    if (isSignup && loginRole.key === "admin") {
+      return (
+        <div className="login-page">
+          <section className="login-intro"><Logo /><h1>Administrator accounts</h1></section>
+          <div className="login-form">
+            <h2>Admin signup is managed by your clinic.</h2>
+            <p className="muted">Contact an existing administrator to have an account provisioned.</p>
+            <a href="#login-admin">Go to admin sign in</a>
+            <a href="#home">Home</a>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="login-page">
         <section className="login-intro">
           <Logo />
-          <h1>{loginRole.label} sign in</h1>
-          <p>Use your registered clinic account.</p>
+          <h1>{loginRole.label} {isSignup ? "sign up" : "sign in"}</h1>
+          <p>{isSignup ? "Create your clinic account." : "Use your registered clinic account."}</p>
         </section>
-        <form className="login-form" onSubmit={isPatient ? (loginOtpSent ? verifyOtp : sendOtp) : login}>
-          {isPatient ? (
+        <form className="login-form" onSubmit={isSignup ? signup : (isPatient ? (loginOtpSent ? verifyOtp : sendOtp) : login)}>
+          {isSignup && page === "patient" ? (
             <>
+              <h2>Patient details</h2>
+              <label>Full name
+                <input autoComplete="name" minLength="2" maxLength="120" required value={signupForm.full_name} onChange={signupField("full_name")} />
+              </label>
+              <label>Mobile number (include country code)
+                <input type="tel" autoComplete="tel" pattern="[+][1-9][0-9]{7,14}" placeholder="+919000000000" minLength="9" maxLength="16" title="Include + and your country code." required value={signupForm.phone} onChange={signupField("phone")} />
+              </label>
+              <label>Date of birth
+                <input type="date" max={new Date().toISOString().slice(0, 10)} required value={signupForm.date_of_birth} onChange={signupField("date_of_birth")} />
+              </label>
+              <label>Gender
+                <select required value={signupForm.gender} onChange={signupField("gender")}>
+                  <option value="">Select gender</option>
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                  <option value="other">Other</option>
+                  <option value="prefer not to say">Prefer not to say</option>
+                </select>
+              </label>
+              <label>Blood group (optional)
+                <input maxLength="5" value={signupForm.blood_group} onChange={signupField("blood_group")} />
+              </label>
+              <Button type="submit" disabled={loading}>{loading ? "Creating account…" : "Create patient account"}</Button>
+            </>
+          ) : isSignup && page === "doctor" ? (
+            <>
+              <h2>Doctor details</h2>
+              <label>Full name
+                <input autoComplete="name" minLength="2" maxLength="120" required value={signupForm.full_name} onChange={signupField("full_name")} />
+              </label>
+              <label>Email
+                <input type="email" autoComplete="email" required value={signupForm.email} onChange={signupField("email")} />
+              </label>
+              <label>Password
+                <input type="password" autoComplete="new-password" minLength="8" maxLength="72" required value={signupForm.password} onChange={signupField("password")} />
+              </label>
+              <label>Phone (optional)
+                <input type="tel" autoComplete="tel" maxLength="20" value={signupForm.phone} onChange={signupField("phone")} />
+              </label>
+              <label>Specialty
+                <input maxLength="100" required value={signupForm.specialty} onChange={signupField("specialty")} />
+              </label>
+              <label>Qualification (optional)
+                <input maxLength="255" value={signupForm.qualification} onChange={signupField("qualification")} />
+              </label>
+              <label>Experience start year
+                <input type="number" min="1900" max={new Date().getFullYear()} required value={signupForm.experience_start_year} onChange={signupField("experience_start_year")} />
+              </label>
+              <label>Consultation fee
+                <input type="number" min="0" step="0.01" required value={signupForm.consultation_fee} onChange={signupField("consultation_fee")} />
+              </label>
+              <label>Room number (optional)
+                <input maxLength="20" value={signupForm.room_no} onChange={signupField("room_no")} />
+              </label>
+              <Button type="submit" disabled={loading}>{loading ? "Creating account…" : "Create doctor account"}</Button>
+            </>
+          ) : isSignup && page === "pharm" ? (
+            <>
+              <h2>Pharmacist details</h2>
+              <label>Full name
+                <input autoComplete="name" minLength="2" maxLength="120" required value={signupForm.full_name} onChange={signupField("full_name")} />
+              </label>
+              <label>Email
+                <input type="email" autoComplete="email" required value={signupForm.email} onChange={signupField("email")} />
+              </label>
+              <label>Password
+                <input type="password" autoComplete="new-password" minLength="8" maxLength="72" required value={signupForm.password} onChange={signupField("password")} />
+              </label>
+              <label>Phone (optional)
+                <input type="tel" autoComplete="tel" maxLength="20" value={signupForm.phone} onChange={signupField("phone")} />
+              </label>
+              <label>Joined on (optional)
+                <input type="date" value={signupForm.joined_on} onChange={signupField("joined_on")} />
+              </label>
+              <Button type="submit" disabled={loading}>{loading ? "Creating account…" : "Create pharmacist account"}</Button>
+            </>
+          ) : isPatient ? (
+            <>
+              <h2>Sign in</h2>
               <label>Mobile number
-                <input type="tel" autoComplete="tel" required value={loginPhone} onChange={(event) => setLoginPhone(event.target.value)} />
+                <input type="tel" autoComplete="tel" pattern="[+][1-9][0-9]{7,14}" placeholder="+919000000000" title="Include + and your country code." required value={loginPhone} onChange={(event) => setLoginPhone(event.target.value)} />
               </label>
               {loginOtpSent && <label>6-digit OTP
                 <input
@@ -650,6 +885,7 @@ const WHY = [
             </>
           ) : (
             <>
+              <h2>Sign in</h2>
               <label>Email
                 <input type="email" autoComplete="username" required value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} />
               </label>
@@ -660,7 +896,13 @@ const WHY = [
             </>
           )}
           <p className="switch-portals">
-            Other portals: {ROLES.filter((item) => item.key !== loginRole.key).map((item) => (
+            {isSignup ? "Already registered? " : loginRole.key !== "admin" ? "New here? " : ""}
+            {loginRole.key !== "admin" && (
+              isSignup
+                ? <a href={`#login-${loginRole.key}`}>Sign in</a>
+                : <a href={`#signup-${loginRole.key}`}>Sign up</a>
+            )}
+            {" "}Other portals: {ROLES.filter((item) => item.key !== loginRole.key).map((item) => (
               <a href={`#login-${item.key}`} key={item.key}>{item.label}</a>
             ))}
             <a href="#home">Home</a>
@@ -1104,7 +1346,11 @@ const WHY = [
     </Card>
   </>;
 
-  if (portal === "login") return <>{renderLogin()}<div className={`toast${toast ? " visible" : ""}`} role="status">{toast}</div></>;
+  if (route.startsWith("feedback?")) {
+    const token = new URLSearchParams(route.slice("feedback?".length)).get("token") || "";
+    return <FeedbackPage token={token} />;
+  }
+  if (portal === "login" || portal === "signup") return <>{renderLogin()}<div className={`toast${toast ? " visible" : ""}`} role="status">{toast}</div></>;
   if (!role || !token) return <>{renderHome()}<div className={`toast${toast ? " visible" : ""}`} role="status">{toast}</div></>;
   if (!user || user.role !== (role.authRole || role.key)) return <div className="login-page"><p className="muted">Loading account…</p></div>;
 

@@ -3,9 +3,11 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import select
 
+from app.models.appointment_notifications import AppointmentFeedback, AppointmentNotification
 from app.models.commerce import PrescriptionItem
 from app.models.consultation import Consultation
 from app.models.scheduling import Appointment
+from app.services.appointment_notifications import create_feedback_token
 
 
 def doctor_headers(client):
@@ -89,6 +91,32 @@ def test_doctor_completes_consultation_and_appointment(auth_client, test_session
         assert session.scalar(
             select(Consultation.id).where(Consultation.appointment_id == appointment_id)
         )
+        feedback_notification = session.scalar(
+            select(AppointmentNotification).where(
+                AppointmentNotification.appointment_id == appointment_id,
+                AppointmentNotification.notification_type == "feedback",
+            )
+        )
+        assert feedback_notification.status == "scheduled"
+
+    feedback_token = create_feedback_token(appointment_id)
+    feedback = auth_client.post(
+        "/feedback",
+        json={"token": feedback_token, "rating": 5, "comment": "Great experience"},
+    )
+    assert feedback.status_code == 201
+    with test_sessions() as session:
+        saved = session.scalar(
+            select(AppointmentFeedback).where(
+                AppointmentFeedback.appointment_id == appointment_id
+            )
+        )
+        assert saved.rating == 5
+        assert saved.comment == "Great experience"
+    assert auth_client.post(
+        "/feedback",
+        json={"token": feedback_token, "rating": 4},
+    ).status_code == 409
 
 
 def test_history_is_limited_to_ten_newest_and_patient_access_is_scoped(

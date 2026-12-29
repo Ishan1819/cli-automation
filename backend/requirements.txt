@@ -9,5 +9,8 @@ passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
 email-validator==2.2.0
 redis>=6.1.0,<7
+celery[redis]>=5.4.0,<6
 httpx==0.28.1
 pytest==8.3.4
+twilio
+python-multipart
