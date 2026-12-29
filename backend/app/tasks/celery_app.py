@@ -11,7 +11,6 @@ app = Celery(
     include=[
         "app.tasks.reminder_tasks",
         "app.tasks.google_calendar_tasks",
-        "app.tasks.whatsapp_tasks",
     ],
 )
 app.conf.update(
@@ -34,9 +33,5 @@ app.conf.beat_schedule = {
     "process-google-calendar-sync": {
         "task": "app.tasks.google_calendar_tasks.process_pending_calendar_sync",
         "schedule": 60.0,
-    },
-    "process-due-appointment-notifications": {
-        "task": "app.tasks.whatsapp_tasks.process_due_appointment_notifications",
-        "schedule": 30.0,
     },
 }

@@ -25,6 +25,28 @@ def scheduled_slot_times(db: Session, doctor_id: int, appointment_date: date) ->
     if on_leave is not None:
         return set()
 
+    if doctor.opening_hours and doctor.opening_hours.strip():
+        try:
+            opening_text, closing_text = doctor.opening_hours.split("-", maxsplit=1)
+            opening_time = datetime.strptime(opening_text.strip(), "%I:%M %p").time()
+            closing_time = datetime.strptime(closing_text.strip(), "%I:%M %p").time()
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Doctor opening hours must use the format '9:00 AM - 6:00 PM'",
+            ) from exc
+        if closing_time <= opening_time:
+            raise HTTPException(status_code=500, detail="Doctor opening hours are invalid")
+
+        slots = set()
+        current = datetime.combine(appointment_date, opening_time)
+        end = datetime.combine(appointment_date, closing_time)
+        step = timedelta(minutes=15)
+        while current + step <= end:
+            slots.add(current.time())
+            current += step
+        return slots
+
     schedules = db.scalars(
         select(DoctorSchedule).where(
             DoctorSchedule.doctor_id == doctor_id,

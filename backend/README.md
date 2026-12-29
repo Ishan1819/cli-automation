@@ -29,7 +29,7 @@ The incoming-message webhook is `POST /api/whatsapp/webhook`. Configure the Sand
 
 Patients can say “Hi” or ask to book, then choose the website or WhatsApp. Website guidance links to `FRONTEND_URL` and explains patient signup or phone-and-OTP login. WhatsApp booking checks for an active patient account, sends an OTP in the chat, and verifies it with the same single-use OTP service as patient login; no previous website login is required. Unknown numbers are directed to register and verify their phone on the website. After verification, the bot uses the active doctor directory, live slot service, and shared appointment booking service, then asks for confirmation before creating the appointment. Redis stores short-lived conversation and inbound-message deduplication state.
 
-Set `FRONTEND_URL` to the public HTTPS Clinova website; localhost and non-HTTPS values are rejected when creating WhatsApp links. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_WHATSAPP_NUMBER` for Twilio. Website bookings and consultation completion add rows to the appointment-notification outbox. Before enabling the feature on an existing database, create its two tables once:
+Set `FRONTEND_URL` to the public HTTPS Clinova website; localhost and non-HTTPS values are rejected when creating WhatsApp links. Set `PHONE_DEFAULT_COUNTRY_CODE` to the clinic's country calling code; it defaults to `+91` and is used to match legacy 10-digit Indian numbers with WhatsApp E.164 numbers. Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_WHATSAPP_NUMBER` for Twilio. Website bookings and consultation completion add rows to the appointment-notification outbox. Before enabling the feature on an existing database, create its two tables once:
 
 ```powershell
 python -m app.scripts.create_whatsapp_tables
@@ -40,8 +40,8 @@ Configure approved Twilio Content Template SIDs in `TWILIO_WHATSAPP_BOOKING_TEMP
 Run both processes from the backend directory, in separate terminals, with Redis available:
 
 ```powershell
-celery -A app.tasks.celery_app:app worker --loglevel=INFO --pool=solo
-celery -A app.tasks.celery_app:app beat --loglevel=INFO
+celery -A app.tasks.whatsapp_celery_app:app worker --loglevel=INFO --pool=solo
+celery -A app.tasks.whatsapp_celery_app:app beat --loglevel=INFO
 ```
 
 The worker polls the outbox every 30 seconds, sends booking confirmations and reminders, and sends a feedback link after consultation completion. Cancellation marks unsent reminders cancelled. There is no appointment reschedule API in the current backend, so rescheduling is not handled by this outbox yet.
@@ -52,7 +52,7 @@ Run the booking and appointment regression tests from this directory with:
 python -m pytest tests\test_whatsapp.py tests\test_appointments.py tests\test_consultations.py -q
 ```
 
-For a manual WhatsApp check, send “Hi” and choose option 1 to verify the website directions. For option 2, test with a registered patient phone that has not logged in before: enter the delivered OTP, choose a listed doctor, date and available time, then reply YES. A phone without an active patient account should only receive the registration link. To test proactive notifications, book through the website with the worker and beat running, then complete a consultation to receive the feedback template link.
+For a manual WhatsApp check, send “Hi” and confirm the reply is only a welcome. Then ask to book an appointment to get the website/WhatsApp choices. For WhatsApp booking, test with a registered patient phone that has not logged in before: enter the delivered OTP, choose a listed doctor, date and available time, then reply YES. A phone without an active patient account should only receive the registration link. To test proactive notifications, book through the website with the worker and beat running, then complete a consultation to receive the feedback template link.
 
 ## Authentication
 
@@ -80,6 +80,7 @@ Creating a doctor through the admin profile endpoint or `/auth/doctor/signup` al
 ## Doctor schedules and slots
 
 - Admin replaces a doctor's weekly schedule with `PUT /admin/doctors/{doctor_id}/schedules` and can read it with `GET`.
+- When `doctors.opening_hours` is set in `h:mm AM/PM - h:mm AM/PM` format (for example, `9:00 AM - 6:00 PM`), availability is generated in 15-minute slots inside that daily range. The existing weekday schedule is used when `opening_hours` is empty.
 - Admin manages leave dates at `/admin/doctors/{doctor_id}/leaves` using `GET`, `POST`, and item-level `DELETE`.
 - `GET /doctors/{doctor_id}/slots?date=YYYY-MM-DD` returns available start times. Weekdays use Monday `0` through Sunday `6`; leave dates and non-cancelled appointments block slots.
 

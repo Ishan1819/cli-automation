@@ -122,7 +122,6 @@ def _continue_conversation(
     normalized_text = text.casefold()
     if not state:
         if _is_greeting(text):
-            _save_state(client, conversation_key, {"stage": "awaiting_channel"})
             return _welcome_message()
         if _is_booking_request(text):
             _save_state(
@@ -646,11 +645,7 @@ def _website_url(
 
 
 def _welcome_message() -> str:
-    return (
-        "Welcome to Clinova! How can I help you?\n"
-        "1. Book on the website\n"
-        "2. Book here on WhatsApp"
-    )
+    return "Welcome to Clinova! How can I help you?"
 
 
 def _date_time_state(message: str) -> dict:

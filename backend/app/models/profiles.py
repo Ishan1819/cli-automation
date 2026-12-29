@@ -51,6 +51,7 @@ class DoctorProfile(Base):
     )
     specialty: Mapped[str] = mapped_column(String(100), nullable=False)
     qualification: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    opening_hours: Mapped[str | None] = mapped_column(String(100), nullable=True)
     experience_years: Mapped[int | None] = mapped_column(Integer, nullable=True)
     consultation_fee: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     room_no: Mapped[str | None] = mapped_column(String(20), nullable=True)

@@ -1,5 +1,5 @@
 import re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -62,7 +62,11 @@ def test_protected_route_returns_401_without_token_and_403_for_wrong_role(auth_c
 
 
 def test_patient_otp_is_single_use_and_issues_tokens(auth_client, caplog, monkeypatch):
-    settings = SimpleNamespace(secret_key="test-secret", environment="development")
+    settings = SimpleNamespace(
+        secret_key="test-secret",
+        environment="development",
+        phone_default_country_code="+91",
+    )
     monkeypatch.setattr(
         auth_api,
         "get_settings",
@@ -94,6 +98,38 @@ def test_patient_otp_is_single_use_and_issues_tokens(auth_client, caplog, monkey
         json={"phone": phone, "code": match.group(1)},
     )
     assert reused.status_code == 401
+
+
+def test_patient_otp_verification_accepts_aware_database_expiry(monkeypatch):
+    settings = SimpleNamespace(
+        secret_key="test-secret",
+        phone_default_country_code="+91",
+    )
+    monkeypatch.setattr(patient_otp, "get_settings", lambda: settings)
+    phone = "+919421329910"
+    user = SimpleNamespace(id=7, role="patient", is_active=True, last_login_at=None)
+    otp = SimpleNamespace(
+        code_hash=patient_otp._otp_digest(phone, "123456"),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        attempts=0,
+        used_at=None,
+    )
+
+    class FakeSession:
+        def __init__(self):
+            self.scalar_calls = 0
+
+        def scalar(self, _statement):
+            self.scalar_calls += 1
+            return user if self.scalar_calls == 1 else otp
+
+        def commit(self):
+            pass
+
+    verified = patient_otp.verify_patient_otp(FakeSession(), phone, "123456")
+
+    assert verified is user
+    assert otp.used_at is not None
 
 
 def test_patient_signup_creates_user_and_profile(auth_client, test_sessions):

@@ -13,6 +13,7 @@ from app.main import app
 from app.models.profiles import DoctorProfile
 from app.models.appointment_notifications import AppointmentNotification
 from app.models.scheduling import Appointment, DoctorSchedule
+from app.models.user import User
 from app.services import whatsapp_service
 from app.tasks import whatsapp_tasks
 
@@ -229,13 +230,42 @@ def test_whatsapp_hi_and_website_option_show_signup_and_booking_steps(whatsapp_c
 
     welcome = send_twilio_message(client, "SM-hi", "Hi")
     assert "Welcome to Clinova! How can I help you?" in welcome.text
-    assert "1. Book on the website" in welcome.text
-    assert "2. Book here on WhatsApp" in welcome.text
+    assert "Book on the website" not in welcome.text
+    assert "Book here on WhatsApp" not in welcome.text
+
+    booking = send_twilio_message(client, "SM-book-after-hi", "I want to book an appointment")
+    assert "1. Book on the website" in booking.text
+    assert "2. Book here on WhatsApp" in booking.text
 
     website = send_twilio_message(client, "SM-website-choice", "1")
     assert "https://clinova.example" in website.text
     assert "sign in with your phone number and OTP" in website.text
     assert "choose Sign up" in website.text
+
+
+def test_whatsapp_matches_legacy_local_indian_phone_number(whatsapp_client):
+    client, test_sessions, _redis, _appointment_date, sent_messages = whatsapp_client
+    with test_sessions() as db:
+        user = db.scalar(select(User).where(User.phone == PATIENT_PHONE))
+        user.phone = "9421329910"
+        db.commit()
+
+    options = send_twilio_message(
+        client,
+        "SM-local-phone-book",
+        "I want to book an appointment",
+        sender="+919421329910",
+    )
+    assert "2. Book here on WhatsApp" in options.text
+
+    otp_reply = send_twilio_message(
+        client,
+        "SM-local-phone-option",
+        "2",
+        sender="+919421329910",
+    )
+    assert "sent a 6-digit OTP" in otp_reply.text
+    assert sent_messages[-1]["to"] == "whatsapp:+919421329910"
 
 
 def test_whatsapp_webhook_reports_redis_unavailable(whatsapp_client, monkeypatch):

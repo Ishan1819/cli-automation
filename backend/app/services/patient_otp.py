@@ -29,16 +29,24 @@ def find_active_patient(db: Session, phone: str) -> User | None:
     if not normalized:
         return None
     digits = normalized[1:]
+    country_code = "".join(
+        character
+        for character in get_settings().phone_default_country_code
+        if character.isdigit()
+    )
     phone_digits = _phone_digits_expression()
+    phone_matches = [phone_digits == digits]
+    if country_code and digits.startswith(country_code) and len(digits) - len(country_code) == 10:
+        phone_matches.append(phone_digits == digits[len(country_code) :])
+    phone_matches.append(
+        and_(
+            func.substr(phone_digits, 1, 2) == "00",
+            func.substr(phone_digits, 3) == digits,
+        )
+    )
     return db.scalar(
         select(User).where(
-            or_(
-                phone_digits == digits,
-                and_(
-                    func.substr(phone_digits, 1, 2) == "00",
-                    func.substr(phone_digits, 3) == digits,
-                ),
-            ),
+            or_(*phone_matches),
             User.role == "patient",
             User.is_active.is_(True),
         )
@@ -48,6 +56,12 @@ def find_active_patient(db: Session, phone: str) -> User | None:
 def _otp_digest(phone: str, code: str) -> str:
     key = get_settings().secret_key.encode("utf-8")
     return hmac.new(key, f"{phone}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _as_utc_naive(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def issue_patient_otp(db: Session, phone: str) -> str | None:
@@ -94,7 +108,7 @@ def verify_patient_otp(db: Session, phone: str, code: str) -> User:
         .order_by(OtpCode.id.desc())
         .limit(1)
     )
-    if not otp or otp.expires_at <= now or otp.attempts >= OTP_MAX_ATTEMPTS:
+    if not otp or _as_utc_naive(otp.expires_at) <= now or otp.attempts >= OTP_MAX_ATTEMPTS:
         raise HTTPException(status_code=401, detail="Invalid or expired OTP")
 
     otp.attempts += 1

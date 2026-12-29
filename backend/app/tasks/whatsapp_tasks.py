@@ -19,7 +19,7 @@ from app.services.whatsapp_service import (
     public_frontend_url,
     send_whatsapp_message,
 )
-from app.tasks.celery_app import app
+from app.tasks.whatsapp_celery_app import app
 
 
 MAX_DELIVERY_ATTEMPTS = 5

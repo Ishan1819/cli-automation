@@ -106,6 +106,40 @@ def test_patient_booking_rejects_double_booking_and_can_cancel(auth_client, test
     ).json()["slots"] == ["09:00", "09:30"]
 
 
+def test_doctor_opening_hours_provide_15_minute_slots_for_booking(
+    auth_client,
+    test_sessions,
+    caplog,
+):
+    admin = admin_headers(auth_client)
+    doctor_id = doctor_id_from_db(test_sessions)
+    appointment_date = schedule_two_slots(auth_client, admin, doctor_id)
+    with test_sessions() as session:
+        doctor = session.get(DoctorProfile, doctor_id)
+        doctor.opening_hours = "9:00 AM - 6:00 PM"
+        session.commit()
+
+    slots = auth_client.get(
+        f"/doctors/{doctor_id}/slots",
+        params={"date": appointment_date.isoformat()},
+    ).json()["slots"]
+    assert "12:30" in slots
+    assert "17:45" in slots
+    assert "18:00" not in slots
+    assert len(slots) == 36
+
+    patient_one = patient_headers(auth_client, caplog, "+919000000001")
+    patient_two = patient_headers(auth_client, caplog, "+919000000099")
+    payload = {
+        "doctor_id": doctor_id,
+        "appointment_date": appointment_date.isoformat(),
+        "start_time": "12:30:00",
+    }
+    booked = auth_client.post("/appointments", headers=patient_one, json=payload)
+    assert booked.status_code == 201
+    assert auth_client.post("/appointments", headers=patient_two, json=payload).status_code == 409
+
+
 def test_booking_rejects_timezone_aware_start_time_with_validation_error(auth_client, caplog):
     patient = patient_headers(auth_client, caplog, "+919000000001")
     response = auth_client.post(
