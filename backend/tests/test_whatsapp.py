@@ -121,11 +121,15 @@ def test_whatsapp_booking_confirms_existing_appointment_and_deduplicates_deliver
     doctor_reply = send_twilio_message(client, "SM-doctor", "1")
     assert doctor_reply.status_code == 200
     assert "Please confirm your appointment" in doctor_reply.text
+    assert "• Doctor:" in doctor_reply.text
+    assert "• Date:" in doctor_reply.text
+    assert "• Time:" in doctor_reply.text
     assert "9:00 AM" in doctor_reply.text
 
     booked_reply = send_twilio_message(client, "SM-confirm", "YES")
     assert booked_reply.status_code == 200
     assert "Your appointment is confirmed." in booked_reply.text
+    assert "• Appointment ID:" in booked_reply.text
     assert "Test Doctor" in booked_reply.text
     assert appointment_date.strftime("%B") in booked_reply.text
 
@@ -192,7 +196,8 @@ def test_whatsapp_unavailable_slot_links_to_prefilled_booking_page(whatsapp_clie
     reply = send_twilio_message(client, "SM-doctor-unavailable", "1")
 
     assert reply.status_code == 200
-    assert "That time isn't available" in reply.text
+    assert "That time is unavailable" in reply.text
+    assert "• Check live availability:" in reply.text
     assert "https://clinova.example/?doctor_id=1" in reply.text
     assert f"date={appointment_date.isoformat()}" in reply.text
     assert "9:30" not in reply.text

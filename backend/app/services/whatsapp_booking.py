@@ -117,7 +117,7 @@ def _continue_conversation(
         state = {}
     text = message.strip()
     if not text:
-        return "Send a message when you're ready to book an appointment."
+        return "Send a message to get started.\n\nExamples:\n• Hi\n• I want to book an appointment"
 
     normalized_text = text.casefold()
     if not state:
@@ -154,7 +154,7 @@ def _continue_conversation(
                 raise HTTPException(status_code=503, detail="Unable to create a patient OTP")
             send_whatsapp_message(
                 f"whatsapp:{phone}",
-                f"Your Clinova verification code is {code}. It expires in 5 minutes.",
+                _otp_delivery_message(code),
             )
             _save_state(
                 client,
@@ -165,8 +165,12 @@ def _continue_conversation(
                     **_date_time_state_from_state(state),
                 },
             )
-            return "I sent a 6-digit OTP to this WhatsApp number. Reply with the code to verify and continue."
-        return "Reply 1 to book on the website or 2 to book here on WhatsApp."
+            return (
+                "I sent a 6-digit OTP to this WhatsApp number.\n\n"
+                "• Enter the code here to verify and continue.\n"
+                "• It expires in 5 minutes."
+            )
+        return _booking_options()
 
     if state.get("stage") == "awaiting_otp":
         user = find_active_patient(db, phone)
@@ -179,15 +183,22 @@ def _continue_conversation(
                 raise HTTPException(status_code=503, detail="Unable to create a patient OTP")
             send_whatsapp_message(
                 f"whatsapp:{phone}",
-                f"Your Clinova verification code is {code}. It expires in 5 minutes.",
+                _otp_delivery_message(code),
             )
-            return "I sent a new 6-digit OTP. Reply with that code to continue."
+            return (
+                "I sent a new 6-digit OTP.\n\n"
+                "• Enter it here to continue.\n"
+                "• It expires in 5 minutes."
+            )
         try:
             user = verify_patient_otp(db, phone, text)
         except HTTPException as exc:
             if exc.status_code != 401:
                 raise
-            return "That OTP is invalid or expired. Reply RESEND for a new code, or start again with 2."
+            return (
+                "That code is invalid or expired.\n"
+                "• Reply RESEND to get a new code."
+            )
 
         patient = db.scalar(select(PatientProfile).where(PatientProfile.user_id == user.id))
         if not patient:
@@ -196,7 +207,10 @@ def _continue_conversation(
         doctors = list_active_doctors(db)
         if not doctors:
             _clear_state(client, conversation_key)
-            return f"Your phone is verified, but no active doctors are available right now. Please check {_website_url()}."
+            return (
+                "Your phone is verified, but no doctors are available right now.\n"
+                f"• Check the Clinova website: {_website_url()}"
+            )
         _save_state(
             client,
             conversation_key,
@@ -232,18 +246,36 @@ def _continue_conversation(
             return _confirm_appointment(client, conversation_key, state, user, patient, db)
         if _is_cancellation(text):
             _clear_state(client, conversation_key)
-            return "Okay, I cancelled this booking request. Send 'book appointment' to start again."
+            return (
+                "Booking request cancelled.\n"
+                "Send “book appointment” whenever you’re ready to start again."
+            )
+        confirmation_date = _state_date(state)
+        confirmation_time = _state_time(state)
+        date_text = (
+            confirmation_date.strftime("%A, %B %d, %Y")
+            if confirmation_date
+            else "not set"
+        )
+        time_text = (
+            confirmation_time.strftime("%I:%M %p")
+            if confirmation_time
+            else "not set"
+        )
         return (
-            f"Please confirm the appointment with {state.get('doctor_name', 'your selected doctor')} "
-            f"on {state.get('appointment_date')} at {state.get('start_time')}. "
-            "Reply YES to book or NO to cancel."
+            "Please confirm your appointment:\n\n"
+            f"• Doctor: {state.get('doctor_name', 'your selected doctor')}\n"
+            f"• Date: {date_text}\n"
+            f"• Time: {time_text}\n\n"
+            "Reply YES to confirm or NO to cancel."
         )
 
     if state.get("stage") == "booked":
         if not _is_booking_request(text):
             return (
-                f"Appointment #{state['appointment_id']} is already booked. "
-                "Send 'book appointment' to start another booking."
+                "This appointment is already booked.\n"
+                f"• Appointment ID: {state['appointment_id']}\n\n"
+                "Send “book appointment” to start another booking."
             )
         state = {"verified_user_id": user.id if user else None}
         _save_state(client, conversation_key, state)
@@ -256,7 +288,10 @@ def _continue_conversation(
     if selected_doctor is None:
         if not doctors:
             _clear_state(client, conversation_key)
-            return f"No active doctors are available right now. Please check {_website_url()}."
+            return (
+                "No doctors are available right now.\n"
+                f"• Check the Clinova website: {_website_url()}"
+            )
         _save_state(
             client,
             conversation_key,
@@ -286,7 +321,11 @@ def _continue_conversation(
                 "doctor_name": doctor_name,
             },
         )
-        return "What date would you like? You can reply with a date like 2026-12-30 or say “tomorrow.”"
+        return (
+            "What date would you like?\n"
+            "• For example: 2026-12-30\n"
+            "• Or reply: tomorrow"
+        )
 
     if requested_date < date.today():
         _save_state(
@@ -299,7 +338,7 @@ def _continue_conversation(
                 "doctor_name": doctor_name,
             },
         )
-        return "That date has already passed. What future date would you like?"
+        return "That date has passed. Please send a future date."
 
     if not requested_time:
         _save_state(
@@ -313,7 +352,10 @@ def _continue_conversation(
                 "appointment_date": requested_date.isoformat(),
             },
         )
-        return "What time would you like? Please include AM/PM, for example “6 PM.”"
+        return (
+            "What time would you like?\n"
+            "• Include AM/PM, for example: 6 PM"
+        )
 
     try:
         available = requested_time in available_slot_times(db, doctor_id, requested_date)
@@ -321,7 +363,10 @@ def _continue_conversation(
         if exc.status_code != 404:
             raise
         _clear_state(client, conversation_key)
-        return "That doctor is no longer available. Please start again to choose an active doctor."
+        return (
+            "That doctor is no longer available.\n"
+            "Please start again to choose another doctor."
+        )
     if requested_date == date.today() and requested_time <= datetime.now().time():
         available = False
 
@@ -342,9 +387,9 @@ def _continue_conversation(
             appointment_date=requested_date,
         )
         return (
-            f"That time isn't available for {doctor_name} on {requested_date:%B %d, %Y}. "
-            f"I won't suggest unverified slots. Check live availability here: {slots_url} "
-            "or reply with another time."
+            f"That time is unavailable for {doctor_name} on {requested_date:%B %d, %Y}.\n\n"
+            f"• Check live availability: {slots_url}\n"
+            "• Or reply here with another time."
         )
 
     state = {
@@ -357,10 +402,10 @@ def _continue_conversation(
     }
     _save_state(client, conversation_key, state)
     return (
-        "Please confirm your appointment:\n"
-        f"Doctor: {doctor_name}\n"
-        f"Date: {requested_date:%A, %B %d, %Y}\n"
-        f"Time: {requested_time:%I:%M %p}\n"
+        "Please confirm your appointment:\n\n"
+        f"• Doctor: {doctor_name}\n"
+        f"• Date: {requested_date:%A, %B %d, %Y}\n"
+        f"• Time: {requested_time:%I:%M %p}\n\n"
         "Reply YES to book or NO to cancel."
     )
 
@@ -377,16 +422,16 @@ def _confirm_appointment(
     requested_time = _state_time(state)
     if requested_date is None or requested_time is None:
         _clear_state(client, conversation_key)
-        return "That booking request expired. Send “book appointment” to start again."
+        return "This booking request expired. Send “book appointment” to start again."
 
     try:
         doctor_id = int(state["doctor_id"])
     except (KeyError, TypeError, ValueError):
         _clear_state(client, conversation_key)
-        return "That booking request expired. Send “book appointment” to start again."
+        return "This booking request expired. Send “book appointment” to start again."
     if doctor_id <= 0:
         _clear_state(client, conversation_key)
-        return "That booking request expired. Send “book appointment” to start again."
+        return "This booking request expired. Send “book appointment” to start again."
     existing = db.scalar(
         select(Appointment).where(
             Appointment.patient_id == patient.id,
@@ -430,8 +475,9 @@ def _confirm_appointment(
                 appointment_date=requested_date,
             )
             return (
-                "That time is no longer available, so I couldn't book it. "
-                f"Check current availability here: {slots_url} or reply with another time."
+                "That time was just booked, so I couldn't confirm it.\n\n"
+                f"• Check the latest availability: {slots_url}\n"
+                "• Or reply here with another time."
             )
 
     doctor = db.get(DoctorProfile, appointment.doctor_id)
@@ -450,10 +496,11 @@ def _confirm_appointment(
         ex=STATE_TTL_SECONDS,
     )
     return (
-        f"Your appointment is confirmed. ID: {appointment.id}\n"
-        f"Doctor: {doctor_user.full_name}\n"
-        f"Date: {appointment.appointment_date:%A, %B %d, %Y}\n"
-        f"Time: {appointment.start_time:%I:%M %p}"
+        "Your appointment is confirmed.\n\n"
+        f"• Appointment ID: {appointment.id}\n"
+        f"• Doctor: {doctor_user.full_name}\n"
+        f"• Date: {appointment.appointment_date:%A, %B %d, %Y}\n"
+        f"• Time: {appointment.start_time:%I:%M %p}"
     )
 
 
@@ -497,7 +544,11 @@ def _doctor_question(doctors: list[dict]) -> str:
         + (f" — {doctor['specialty']}" if doctor.get("specialty") else "")
         for index, doctor in enumerate(doctors, start=1)
     ]
-    return "Which doctor would you like? Reply with a number or the doctor's name:\n" + "\n".join(options)
+    return (
+        "Which doctor would you like?\n\n"
+        "Reply with a number or the doctor's name:\n\n"
+        + "\n".join(options)
+    )
 
 
 def _selected_doctor(message: str, state: dict, doctors: list[dict]) -> dict | None:
@@ -666,7 +717,7 @@ def _date_time_state_from_state(state: dict) -> dict:
 
 def _booking_options() -> str:
     return (
-        "I can help you book an appointment. Choose an option:\n"
+        "I can help you book an appointment. Please choose one:\n\n"
         "1. Book on the website\n"
         "2. Book here on WhatsApp"
     )
@@ -675,19 +726,29 @@ def _booking_options() -> str:
 def _website_booking_instructions() -> str:
     url = _website_url()
     return (
-        f"Book on the Clinova website: {url}\n"
-        "Existing patients: sign in with your phone number and OTP, open Appointments, "
-        "choose a doctor and an available slot, then confirm.\n"
-        "New patients: choose Sign up, enter your details, verify your phone, then open "
-        "Appointments to choose and confirm a slot."
+        f"Book on the Clinova website:\n{url}\n\n"
+        "Existing patients: sign in with your phone number and OTP.\n"
+        "• Open Appointments, choose a doctor and an available slot, then confirm.\n\n"
+        "New patients: choose Sign up and enter your details.\n"
+        "• Verify your phone, then book from Appointments."
     )
 
 
 def _new_patient_instructions() -> str:
     return (
         "I couldn't find an active patient account for this WhatsApp number. "
-        "Please register on the Clinova website, enter this phone number with its country code, "
-        f"and verify it there: {_website_url()}"
+        "Please register on the Clinova website:\n"
+        "• Enter this phone number with its country code.\n"
+        "• Verify your phone number.\n\n"
+        f"Website: {_website_url()}"
+    )
+
+
+def _otp_delivery_message(code: str) -> str:
+    return (
+        f"Clinova verification code: {code}\n\n"
+        "• Expires in 5 minutes.\n"
+        "• Do not share this code."
     )
 
 
