@@ -116,8 +116,40 @@ class DoctorLoad(BaseModel):
     appointments: int
 
 
+class WeeklyRevenue(BaseModel):
+    week_start: date
+    amount: Decimal
+
+
+class AppointmentStatusCount(BaseModel):
+    status: str
+    count: int
+
+
 class AdminAnalytics(BaseModel):
     visits_per_week: list[VisitsPerWeek]
+    revenue_per_week: list[WeeklyRevenue]
     revenue: Decimal
     doctor_load: list[DoctorLoad]
     new_patients: int
+    new_patients_per_week: list[VisitsPerWeek]
+    appointments_by_status: list[AppointmentStatusCount]
+
+
+class PharmacyAnalyticsBucket(BaseModel):
+    week_start: date
+    created: int
+    dispensed: int
+
+
+class TopMedicine(BaseModel):
+    medicine_name: str
+    count: int
+
+
+class PharmacyAnalytics(BaseModel):
+    pending: int
+    preparing: int
+    dispensed: int
+    prescriptions_per_week: list[PharmacyAnalyticsBucket]
+    top_medicines: list[TopMedicine]

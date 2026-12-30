@@ -1,8 +1,9 @@
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, time, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.permissions import require_role
@@ -15,6 +16,7 @@ from app.models.user import User
 from app.schemas.commerce import (
     PrescriptionCreate,
     PrescriptionGroup,
+    PharmacyAnalytics,
     PrescriptionMedicineResponse,
     PrescriptionStatusUpdate,
 )
@@ -91,6 +93,71 @@ def _group_rows(rows) -> list[dict]:
         })
         group["medicines"].append(PrescriptionMedicineResponse.model_validate(item))
     return list(groups.values())
+
+
+@router.get("/pharmacy/analytics", response_model=PharmacyAnalytics)
+def pharmacy_analytics(
+    days: int = Query(default=30, ge=1, le=90),
+    _pharmacist: User = Depends(require_role("pharmacist")),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now()
+    today = now.date()
+    period_start = today - timedelta(days=days - 1)
+    start_at = datetime.combine(period_start, time.min)
+    week_start = period_start - timedelta(days=period_start.weekday())
+    week_count = (today - week_start).days // 7 + 1
+    buckets = {
+        week_start + timedelta(weeks=offset): {"created": 0, "dispensed": 0}
+        for offset in range(week_count)
+    }
+
+    status_counts = dict(db.execute(
+        select(PrescriptionItem.status, func.count(PrescriptionItem.prescription_id))
+        .where(PrescriptionItem.status.in_(("pending", "preparing")))
+        .group_by(PrescriptionItem.status)
+    ).all())
+    dispensed_items = db.scalars(
+        select(PrescriptionItem).where(
+            PrescriptionItem.status == "dispensed",
+            PrescriptionItem.dispensed_at >= start_at,
+            PrescriptionItem.dispensed_at <= now,
+        )
+    ).all()
+    for item in dispensed_items:
+        item_week = item.dispensed_at.date() - timedelta(days=item.dispensed_at.weekday())
+        buckets[item_week]["dispensed"] += 1
+
+    top_medicines = defaultdict(int)
+    for item in dispensed_items:
+        top_medicines[item.medicine_name] += 1
+
+    created_items = db.scalars(
+        select(PrescriptionItem.created_at).where(
+            PrescriptionItem.created_at >= start_at,
+            PrescriptionItem.created_at <= now,
+        )
+    ).all()
+    for created_at in created_items:
+        item_week = created_at.date() - timedelta(days=created_at.weekday())
+        buckets[item_week]["created"] += 1
+
+    return {
+        "pending": status_counts.get("pending", 0),
+        "preparing": status_counts.get("preparing", 0),
+        "dispensed": len(dispensed_items),
+        "prescriptions_per_week": [
+            {"week_start": start, **buckets[start]}
+            for start in sorted(buckets)
+        ],
+        "top_medicines": [
+            {"medicine_name": name, "count": count}
+            for name, count in sorted(
+                top_medicines.items(),
+                key=lambda entry: (-entry[1], entry[0].lower()),
+            )[:5]
+        ],
+    }
 
 
 @router.post(

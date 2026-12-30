@@ -146,6 +146,19 @@ def test_prescription_is_dispensed_and_patient_sees_updated_status(
     assert history.status_code == 200
     assert len(history.json()) == 1
     assert history.json()[0]["medicines"][0]["status"] == "dispensed"
+    analytics = auth_client.get(
+        "/pharmacy/analytics",
+        headers=pharmacist,
+        params={"days": 30},
+    )
+    assert analytics.status_code == 200
+    pharmacy_stats = analytics.json()
+    assert pharmacy_stats["pending"] == 1
+    assert pharmacy_stats["preparing"] == 0
+    assert pharmacy_stats["dispensed"] == 1
+    assert pharmacy_stats["top_medicines"] == [{"medicine_name": "Amoxicillin", "count": 1}]
+    assert pharmacy_stats["prescriptions_per_week"][-1]["created"] == 2
+    assert pharmacy_stats["prescriptions_per_week"][-1]["dispensed"] == 1
     assert any(
         item["type"] == "prescription"
         for item in auth_client.get("/notifications", headers=patient).json()
@@ -249,6 +262,24 @@ def test_booking_notifications_invoice_payment_and_admin_stats(
     assert Decimal(stats["revenue"]) == Decimal("500.00")
     assert stats["doctor_load"][0]["appointments"] == 1
     assert stats["new_patients"] == 3
+    filtered_stats = auth_client.get(
+        "/admin/analytics",
+        headers=admin,
+        params={"days": 30},
+    )
+    assert filtered_stats.status_code == 200
+    filtered = filtered_stats.json()
+    assert filtered["new_patients"] == 3
+    assert Decimal(filtered["revenue"]) == Decimal("500.00")
+    assert sum(item["count"] for item in filtered["visits_per_week"]) == 1
+    assert sum(Decimal(item["amount"]) for item in filtered["revenue_per_week"]) == Decimal("500.00")
+    assert sum(item["count"] for item in filtered["new_patients_per_week"]) == 3
+    assert filtered["appointments_by_status"] == [{"status": "completed", "count": 1}]
+    assert auth_client.get(
+        "/admin/analytics",
+        headers=admin,
+        params={"days": 91},
+    ).status_code == 422
 
     billing = auth_client.get("/admin/billing/totals", headers=admin)
     assert billing.status_code == 200

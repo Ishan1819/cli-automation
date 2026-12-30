@@ -6,6 +6,7 @@ import {
   ClipboardList,
   HeartPulse,
   Home,
+  LoaderCircle,
   LogOut,
   Pill,
   Stethoscope,
@@ -48,7 +49,7 @@ const ROLES = [
     key: "admin",
     label: "Admin",
     nav: [
-      ["stats", "Analytics"],
+      ["stats", "Dashboard"],
       ["patients", "Patients"],
       ["staff", "Doctors and staff"],
       ["sched", "Schedules"],
@@ -62,6 +63,7 @@ const ROLES = [
     label: "Pharmacist",
     authRole: "pharmacist",
     nav: [
+      ["dashboard", "Dashboard"],
       ["queue", "Prescription queue"],
       ["search", "Dispensing history"],
     ],
@@ -104,6 +106,7 @@ const EMPTY_DATA = {
   schedules: [],
   leaves: [],
   stats: null,
+  pharmacyAnalytics: null,
   billing: null,
   settings: null,
   profile: null,
@@ -218,7 +221,7 @@ function FeedbackPage({ token }) {
             <textarea maxLength="1000" rows="5" value={comment} onChange={(event) => setComment(event.target.value)} />
           </label>
           {error && <p className="auth-error" role="alert">{error}</p>}
-          <Button type="submit" disabled={loading || !token}>
+          <Button type="submit" loading={loading} disabled={loading || !token}>
             {loading ? "Submitting…" : "Submit feedback"}
           </Button>
         </form>
@@ -236,8 +239,44 @@ function Logo() {
   );
 }
 
-function Button({ children, variant = "", size = "", ...props }) {
-  return <button className={`btn ${variant} ${size}`.trim()} {...props}>{children}</button>;
+function Button({
+  children,
+  variant = "",
+  size = "",
+  className = "",
+  loading = false,
+  disabled = false,
+  onClick,
+  ...props
+}) {
+  const [clickPending, setClickPending] = useState(false);
+  const busy = loading || clickPending;
+  const handleClick = async (event) => {
+    if (busy || disabled) return;
+    setClickPending(true);
+    try {
+      const result = onClick?.(event);
+      if (result && typeof result.then === "function") {
+        await result;
+      } else {
+        await new Promise((resolve) => window.setTimeout(resolve, 300));
+      }
+    } finally {
+      setClickPending(false);
+    }
+  };
+  return (
+    <button
+      className={`btn ${variant} ${size} ${className}`.trim()}
+      disabled={disabled || loading || (clickPending && props.type !== "submit")}
+      aria-busy={busy || undefined}
+      onClick={handleClick}
+      {...props}
+    >
+      {busy && <LoaderCircle className="button-spinner" size={16} aria-hidden="true" />}
+      {children}
+    </button>
+  );
 }
 
 function Status({ children }) {
@@ -338,7 +377,7 @@ function DoctorProfilePage({ token, profile, onUpdated }) {
       <label>New password (optional)<input name="password" type="password" minLength={8} autoComplete="new-password" /></label>
       {error && <p className="auth-error" role="alert">{error}</p>}
       {notice && <p className="text-emerald-700" role="status">{notice}</p>}
-      <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save profile"}</Button>
+      <Button type="submit" loading={saving} disabled={saving}>{saving ? "Saving…" : "Save profile"}</Button>
     </form>
     {saved && (
       <div className="profile-saved" role="status">
@@ -366,6 +405,48 @@ function Table({ columns, rows, empty = "No records found." }) {
 
 function Metric({ value, label }) {
   return <div className="card"><b>{value}</b><span>{label}</span></div>;
+}
+
+function AnalyticsPeriod({ value, onChange }) {
+  return (
+    <label className="analytics-period">
+      Date range
+      <select value={value} onChange={(event) => onChange(Number(event.target.value))}>
+        <option value={7}>Last 7 days</option>
+        <option value={30}>Last 30 days</option>
+        <option value={90}>Last 90 days</option>
+      </select>
+    </label>
+  );
+}
+
+function AnalyticsBarChart({ title, items, label, series }) {
+  const maximum = Math.max(1, ...items.flatMap((item) => series.map(({ key }) => item[key] || 0)));
+  return (
+    <Card>
+      <h3>{title}</h3>
+      <div className="analytics-legend">
+        {series.map((item) => (
+          <span key={item.key}><i className={`analytics-swatch ${item.color}`} />{item.name}</span>
+        ))}
+      </div>
+      {items.length ? items.map((item) => (
+        <div className="analytics-chart-row" key={item.key || item.week_start || item.medicine_name}>
+          <span className="analytics-chart-label">{label(item)}</span>
+          <div className="analytics-chart-bars">
+            {series.map((metric) => (
+              <div className="analytics-chart-bar" key={metric.key}>
+                <span className="analytics-bar-track">
+                  <i className={metric.color} style={{ width: `${(item[metric.key] / maximum) * 100}%` }} />
+                </span>
+                <b>{item[metric.key] || 0}</b>
+              </div>
+            ))}
+          </div>
+        </div>
+      )) : <p className="muted">No activity in this period.</p>}
+    </Card>
+  );
 }
 
 function App() {
@@ -401,6 +482,7 @@ function App() {
   const [availableSlots, setAvailableSlots] = useState([]);
   const [search, setSearch] = useState("");
   const [patientSearch, setPatientSearch] = useState("");
+  const [analyticsDays, setAnalyticsDays] = useState(30);
   const [selectedPatient, setSelectedPatient] = useState(null);
   const [selectedVisit, setSelectedVisit] = useState(null);
   const [selectedReason, setSelectedReason] = useState(null);
@@ -531,7 +613,7 @@ function App() {
         }
       } else if (role.key === "admin") {
         if (page === "stats") {
-          changeData("stats", await api("get", "/admin/analytics", undefined, token));
+          changeData("stats", await api("get", "/admin/analytics", undefined, token, { days: analyticsDays }));
         } else if (page === "patients") {
           changeData("patients", await api("get", "/admin/patients", undefined, token));
         } else if (page === "staff") {
@@ -555,9 +637,19 @@ function App() {
           changeData("settings", await api("get", "/admin/clinic-settings", undefined, token));
         }
       } else if (role.key === "pharm") {
-        const endpoint = page === "search" ? "/pharmacy/history" : "/pharmacy/queue";
-        const prescriptions = await api("get", endpoint, undefined, token, search ? { search } : undefined);
-        changeData("prescriptions", prescriptions);
+        if (page === "dashboard") {
+          changeData("pharmacyAnalytics", await api(
+            "get",
+            "/pharmacy/analytics",
+            undefined,
+            token,
+            { days: analyticsDays },
+          ));
+        } else {
+          const endpoint = page === "search" ? "/pharmacy/history" : "/pharmacy/queue";
+          const prescriptions = await api("get", endpoint, undefined, token, search ? { search } : undefined);
+          changeData("prescriptions", prescriptions);
+        }
       }
     } catch (error) {
       notify(apiError(error));
@@ -568,7 +660,7 @@ function App() {
 
   useEffect(() => {
     loadPageData();
-  }, [portal, page, token, user?.id, search, patientSearch]);
+  }, [portal, page, token, user?.id, search, patientSearch, analyticsDays]);
 
   useEffect(() => {
     if (portal !== "doctor" || page !== "dashboard" || !token) return undefined;
@@ -1094,7 +1186,7 @@ const WHY = [
               <label>Blood group (optional)
                 <input maxLength="5" value={signupForm.blood_group} onChange={signupField("blood_group")} />
               </label>
-              <Button type="submit" disabled={loading}>{loading ? "Creating account…" : "Create patient account"}</Button>
+              <Button type="submit" loading={loading} disabled={loading}>{loading ? "Creating account…" : "Create patient account"}</Button>
             </>
           ) : isSignup && page === "doctor" ? (
             <>
@@ -1126,7 +1218,7 @@ const WHY = [
               <label>Room number (optional)
                 <input maxLength="20" value={signupForm.room_no} onChange={signupField("room_no")} />
               </label>
-              <Button type="submit" disabled={loading}>{loading ? "Creating account…" : "Create doctor account"}</Button>
+              <Button type="submit" loading={loading} disabled={loading}>{loading ? "Creating account…" : "Create doctor account"}</Button>
             </>
           ) : isSignup && page === "pharm" ? (
             <>
@@ -1146,7 +1238,7 @@ const WHY = [
               <label>Joined on (optional)
                 <input type="date" value={signupForm.joined_on} onChange={signupField("joined_on")} />
               </label>
-              <Button type="submit" disabled={loading}>{loading ? "Creating account…" : "Create pharmacist account"}</Button>
+              <Button type="submit" loading={loading} disabled={loading}>{loading ? "Creating account…" : "Create pharmacist account"}</Button>
             </>
           ) : isPatient ? (
             <>
@@ -1165,10 +1257,10 @@ const WHY = [
                   onChange={(event) => setLoginCode(event.target.value)}
                 />
               </label>}
-              <Button type="submit" disabled={loading || !loginPhone || (loginOtpSent && loginCode.length !== 6)}>
+              <Button type="submit" loading={loading} disabled={loading || !loginPhone || (loginOtpSent && loginCode.length !== 6)}>
                 {loading ? "Please wait…" : loginOtpSent ? "Verify and continue" : "Send OTP"}
               </Button>
-              {loginOtpSent && <button className="link-button" type="button" onClick={() => { setLoginOtpSent(false); setLoginCode(""); }}>Use a different number</button>}
+              {loginOtpSent && <Button className="link-button" type="button" onClick={() => { setLoginOtpSent(false); setLoginCode(""); }}>Use a different number</Button>}
             </>
           ) : (
             <>
@@ -1179,7 +1271,7 @@ const WHY = [
               <label>Password
                 <input type="password" autoComplete="current-password" required value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} />
               </label>
-              <Button type="submit" disabled={loading}>{loading ? "Signing in…" : "Sign in"}</Button>
+              <Button type="submit" loading={loading} disabled={loading}>{loading ? "Signing in…" : "Sign in"}</Button>
             </>
           )}
           <p className="switch-portals">
@@ -1236,13 +1328,13 @@ const WHY = [
           </div>
           {selectedDoctor && <div className="chips">
             {availableSlots.length ? availableSlots.map((slot) => (
-              <button type="button" className={selectedSlot === slot ? "selected" : ""} key={slot} onClick={() => setSelectedSlot(slot)}>{slot}</button>
+              <Button type="button" className={selectedSlot === slot ? "selected" : ""} key={slot} onClick={() => setSelectedSlot(slot)}>{slot}</Button>
             )) : <p className="muted">No available times for this date.</p>}
           </div>}
           <label>Reason for visit
             <textarea name="reason" maxLength="255" rows="3" />
           </label>
-          <Button type="submit" disabled={loading || !selectedSlot}>Book appointment</Button>
+          <Button type="submit" loading={loading} disabled={loading || !selectedSlot}>Book appointment</Button>
         </form>
       )}
     </Card>;
@@ -1266,7 +1358,7 @@ const WHY = [
             <label>New date<input type="date" required min={localDate()} value={rescheduleDate} onChange={(event) => setRescheduleDate(event.target.value)} /></label>
             <label>New time<input type="time" required value={rescheduleTime} onChange={(event) => setRescheduleTime(event.target.value)} /></label>
             {rescheduleError && <p className="auth-error" role="alert">{rescheduleError}</p>}
-            <Button type="submit" disabled={rescheduleBusy}>{rescheduleBusy ? "Rescheduling…" : "Confirm reschedule"}</Button>
+            <Button type="submit" loading={rescheduleBusy} disabled={rescheduleBusy}>{rescheduleBusy ? "Rescheduling…" : "Confirm reschedule"}</Button>
           </form>
         </div>
       </div>}
@@ -1335,7 +1427,7 @@ const WHY = [
           </label>)}
         </div>
         <label>Address<textarea name="address" rows="3" defaultValue={data.profile.address || ""} /></label>
-        <Button type="submit" disabled={loading}>Save profile</Button>
+        <Button type="submit" loading={loading} disabled={loading}>Save profile</Button>
       </form>
     </Card>;
     return <Empty />;
@@ -1612,7 +1704,7 @@ const WHY = [
             <label>Notes<textarea name="notes" rows="4" /></label>
             <label>Lab recommendations<textarea name="lab_recommendations" rows="3" /></label>
             <label>Follow-up date<input type="date" name="follow_up_date" min={localDate()} /></label>
-            <Button type="submit" disabled={loading}>Save and complete</Button>
+            <Button type="submit" loading={loading} disabled={loading}>Save and complete</Button>
           </form>
         </Card>}
         {prescriptionConsultationId && <Card><h3>Add medicine</h3>
@@ -1640,7 +1732,7 @@ const WHY = [
               <label>Duration (days)<input name="duration_days" type="number" min="1" /></label>
             </div>
             <label>Instructions<input name="instructions" maxLength="255" /></label>
-            <Button type="submit" disabled={loading}>Issue prescription</Button>
+            <Button type="submit" loading={loading} disabled={loading}>Issue prescription</Button>
           </form>
         </Card>}
       </>;
@@ -1674,28 +1766,58 @@ const WHY = [
   };
 
   const renderAdminPage = () => {
-    if (page === "stats" && data.stats) {
-      const monday = new Date();
-      monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-      const thisWeek = data.stats.visits_per_week.find((item) => item.week_start === localDate(monday));
+    if (page === "stats") {
+      const stats = data.stats;
+      const appointmentTotal = stats?.appointments_by_status.reduce((total, item) => total + item.count, 0) || 0;
+      const cancelledAppointments = stats?.appointments_by_status
+        .filter((item) => ["cancelled", "canceled"].includes(item.status.toLowerCase()))
+        .reduce((total, item) => total + item.count, 0) || 0;
       return <>
-        <div className="metrics">
-          <Metric value={thisWeek?.count ?? 0} label="Completed visits this week" />
-          <Metric value={money(data.stats.revenue)} label="Paid revenue" />
-          <Metric value={data.stats.new_patients} label="New patients (7 days)" />
+        <div className="analytics-toolbar">
+          <div><h3>Clinic dashboard</h3><p className="muted">Performance and demand for the selected period.</p></div>
+          <AnalyticsPeriod value={analyticsDays} onChange={setAnalyticsDays} />
         </div>
-        <Card><h3>Doctor load · next 7 days</h3>
-          <Table columns={["Doctor", "Appointments"]} rows={data.stats.doctor_load.map((item) => ({
-            key: item.doctor_id,
-            cells: [item.doctor_name, item.appointments],
-          }))} />
-        </Card>
-        <Card><h3>Visits per week</h3>
-          <Table columns={["Week starting", "Completed visits"]} rows={data.stats.visits_per_week.map((item) => ({
-            key: item.week_start,
-            cells: [displayDate(item.week_start), item.count],
-          }))} />
-        </Card>
+        {stats ? <>
+          <div className="metrics">
+            <Metric value={stats.visits_per_week.reduce((total, item) => total + item.count, 0)} label={`Completed visits · ${analyticsDays} days`} />
+            <Metric value={money(stats.revenue)} label={`Paid revenue · ${analyticsDays} days`} />
+            <Metric value={stats.new_patients} label={`New patients · ${analyticsDays} days`} />
+            <Metric value={stats.doctor_load.reduce((total, item) => total + item.appointments, 0)} label={`Appointments · next ${analyticsDays} days`} />
+            <Metric value={appointmentTotal ? `${Math.round((cancelledAppointments / appointmentTotal) * 100)}%` : "0%"} label="Cancelled bookings · selected period" />
+          </div>
+          <div className="two-col">
+            <AnalyticsBarChart
+              title="Completed visits by week"
+              items={stats.visits_per_week}
+              label={(item) => displayDate(item.week_start)}
+              series={[{ key: "count", name: "Visits", color: "teal" }]}
+            />
+            <AnalyticsBarChart
+              title={`Doctor appointments · next ${analyticsDays} days`}
+              items={stats.doctor_load.map((item) => ({ ...item, key: item.doctor_id, count: item.appointments }))}
+              label={(item) => item.doctor_name}
+              series={[{ key: "count", name: "Appointments", color: "green" }]}
+            />
+            <AnalyticsBarChart
+              title="Paid revenue by week"
+              items={stats.revenue_per_week}
+              label={(item) => displayDate(item.week_start)}
+              series={[{ key: "amount", name: "Revenue", color: "teal" }]}
+            />
+            <AnalyticsBarChart
+              title="New patient registrations"
+              items={stats.new_patients_per_week}
+              label={(item) => displayDate(item.week_start)}
+              series={[{ key: "count", name: "Patients", color: "green" }]}
+            />
+            <AnalyticsBarChart
+              title="Appointments by status"
+              items={stats.appointments_by_status.map((item) => ({ ...item, key: item.status }))}
+              label={(item) => displayStatus(item.status)}
+              series={[{ key: "count", name: "Appointments", color: "teal" }]}
+            />
+          </div>
+        </> : <Empty message={loading ? "Loading analytics…" : "Analytics are unavailable."} />}
       </>;
     }
 
@@ -1763,7 +1885,7 @@ const WHY = [
           <label>Consultation fee<input name="consultation_fee" required defaultValue={String(editingDoctor.consultation_fee)} /></label>
           <label>Room number<input name="room_no" defaultValue={editingDoctor.room_no || ""} /></label>
           <label className="checkbox-label"><input type="checkbox" name="is_active" defaultChecked={editingDoctor.is_active} /> Active account</label>
-          <Button type="submit" disabled={loading}>Save changes</Button>
+          <Button type="submit" loading={loading} disabled={loading}>Save changes</Button>
         </form>
       </Card>}
     </>;
@@ -1827,13 +1949,48 @@ const WHY = [
         <label>Address<textarea name="address" rows="3" defaultValue={data.settings.address || ""} /></label>
         <label className="checkbox-label"><input name="reminders_enabled" type="checkbox" defaultChecked={data.settings.reminders_enabled} /> Reminders enabled</label>
         <label className="checkbox-label"><input name="walkin_enabled" type="checkbox" defaultChecked={data.settings.walkin_enabled} /> Walk-ins enabled</label>
-        <Button type="submit" disabled={loading}>Save settings</Button>
+        <Button type="submit" loading={loading} disabled={loading}>Save settings</Button>
       </form>
     </Card>;
     return <Empty message="No data available." />;
   };
 
-  const renderPharmacyPage = () => <>
+  const renderPharmacyPage = () => {
+    if (page === "dashboard") {
+      const analytics = data.pharmacyAnalytics;
+      return <>
+        <div className="analytics-toolbar">
+          <div><h3>Pharmacy analytics</h3><p className="muted">Current queue and dispensing activity for the selected period.</p></div>
+          <AnalyticsPeriod value={analyticsDays} onChange={setAnalyticsDays} />
+        </div>
+        {analytics ? <>
+          <div className="metrics">
+            <Metric value={analytics.pending} label="Pending prescriptions · all open" />
+            <Metric value={analytics.preparing} label="Preparing · all open" />
+            <Metric value={analytics.dispensed} label={`Dispensed · ${analyticsDays} days`} />
+          </div>
+          <div className="two-col">
+            <AnalyticsBarChart
+              title="Prescription activity by week"
+              items={analytics.prescriptions_per_week}
+              label={(item) => displayDate(item.week_start)}
+              series={[
+                { key: "created", name: "Issued", color: "green" },
+                { key: "dispensed", name: "Dispensed", color: "teal" },
+              ]}
+            />
+            <AnalyticsBarChart
+              title="Most dispensed medicines"
+              items={analytics.top_medicines.map((item) => ({ ...item, key: item.medicine_name, count: item.count }))}
+              label={(item) => item.medicine_name}
+              series={[{ key: "count", name: "Dispensed", color: "teal" }]}
+            />
+          </div>
+        </> : <Empty message={loading ? "Loading pharmacy analytics…" : "Analytics are unavailable."} />}
+      </>;
+    }
+
+    return <>
     <Card>
       <div className="row card-heading">
         <h3>{page === "search" ? "Dispensed prescriptions" : "Prescription queue"}</h3>
@@ -1866,6 +2023,7 @@ const WHY = [
       )) : <p className="muted">No prescriptions found.</p>}
     </Card>
   </>;
+  };
 
   if (route.startsWith("feedback?")) {
     const token = new URLSearchParams(route.slice("feedback?".length)).get("token") || "";
@@ -1895,14 +2053,14 @@ const WHY = [
           const NavIcon = ICONS[key] || ClipboardList;
           return <a className={key === activePage ? "active" : ""} href={`#${portal}-${key}`} key={key}><NavIcon size={17} />{label}</a>;
         })}</nav>
-        <button className="sign-out" onClick={logout}><LogOut size={17} />Sign out</button>
+        <Button className="sign-out" onClick={logout}><LogOut size={17} />Sign out</Button>
       </aside>
       <section className="dashboard-main">
         <header className="topbar">
           <h2><PageIcon size={21} />{pageTitle}</h2>
           <div className="topbar-actions">
             {loading && <span className="muted">Loading…</span>}
-            {role.key === "patient" && <button className="icon-button" aria-label={`Notifications, ${unreadCount} unread`} onClick={() => { window.location.hash = "patient-notif"; }}><Bell size={18} /></button>}
+            {role.key === "patient" && <Button className="icon-button" aria-label={`Notifications, ${unreadCount} unread`} onClick={() => { window.location.hash = "patient-notif"; }}><Bell size={18} /></Button>}
             <i className="avatar" title={user.full_name}>{user.full_name.charAt(0).toUpperCase()}</i>
           </div>
         </header>
@@ -1986,7 +2144,7 @@ function ScheduleManager({ token, doctors, loading, notify, runAction }) {
           <label>Start<input name="start_time" type="time" required /></label>
           <label>End<input name="end_time" type="time" required /></label>
           <label>Slot minutes<input name="slot_minutes" type="number" min="1" max="240" required /></label>
-          <Button type="submit" disabled={loading}>Add schedule</Button>
+          <Button type="submit" loading={loading} disabled={loading}>Add schedule</Button>
         </form>
       </>}
     </Card>
@@ -2017,7 +2175,7 @@ function ScheduleManager({ token, doctors, loading, notify, runAction }) {
       }}>
         <label>Date<input type="date" name="leave_date" min={localDate()} required /></label>
         <label>Reason<input name="reason" maxLength="255" /></label>
-        <Button type="submit" disabled={loading}>Add leave</Button>
+        <Button type="submit" loading={loading} disabled={loading}>Add leave</Button>
       </form>
     </Card>}
   </>;
