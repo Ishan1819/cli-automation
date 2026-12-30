@@ -35,6 +35,7 @@ const ROLES = [
     key: "doctor",
     label: "Doctor",
     nav: [
+      ["dashboard", "Dashboard"],
       ["today", "Appointments"],
       ["queue", "Patient queue"],
       ["patients", "Patient history"],
@@ -75,6 +76,7 @@ const ICONS = {
   history: HeartPulse,
   rx: Pill,
   today: Home,
+  dashboard: Home,
   patients: Users,
   consult: Stethoscope,
   stats: Home,
@@ -93,6 +95,7 @@ const EMPTY_DATA = {
   patients: [],
   staff: [],
   appointments: [],
+  dashboardAppointments: [],
   prescriptions: [],
   invoices: [],
   notifications: [],
@@ -397,6 +400,7 @@ function App() {
   const [selectedSlot, setSelectedSlot] = useState("");
   const [availableSlots, setAvailableSlots] = useState([]);
   const [search, setSearch] = useState("");
+  const [patientSearch, setPatientSearch] = useState("");
   const [selectedPatient, setSelectedPatient] = useState(null);
   const [selectedVisit, setSelectedVisit] = useState(null);
   const [selectedReason, setSelectedReason] = useState(null);
@@ -494,6 +498,17 @@ function App() {
           changeData("profile", await api("get", "/patients/me/profile", undefined, token));
         }
       } else if (role.key === "doctor") {
+        if (page === "patients") {
+          const patients = await api(
+            "get",
+            "/patients/",
+            undefined,
+            token,
+            patientSearch.trim() ? { search: patientSearch.trim() } : undefined,
+          );
+          changeData("patients", patients);
+          return;
+        }
         const [appointments, doctors, profile, notifications] = await Promise.all([
           api("get", "/appointments", undefined, token, { scope: "upcoming" }),
           api("get", "/doctors"),
@@ -502,6 +517,15 @@ function App() {
         ]);
         setData((current) => ({ ...current, appointments, doctors, profile, notifications }));
         const ownDoctor = doctors.find((doctor) => doctor.user_id === user.id);
+        if (page === "dashboard") {
+          const [dashboardAppointments, queue] = await Promise.all([
+            api("get", "/appointments", undefined, token, { scope: "today" }),
+            ownDoctor
+              ? api("get", `/doctors/${ownDoctor.id}/queue`, undefined, token, { date: localDate() })
+              : Promise.resolve([]),
+          ]);
+          setData((current) => ({ ...current, dashboardAppointments, queue }));
+        }
         if (page === "queue" && ownDoctor) {
           changeData("queue", await api("get", `/doctors/${ownDoctor.id}/queue`, undefined, token, { date: localDate() }));
         }
@@ -544,7 +568,27 @@ function App() {
 
   useEffect(() => {
     loadPageData();
-  }, [portal, page, token, user?.id, search]);
+  }, [portal, page, token, user?.id, search, patientSearch]);
+
+  useEffect(() => {
+    if (portal !== "doctor" || page !== "dashboard" || !token) return undefined;
+    const refresh = async () => {
+      try {
+        const [dashboardAppointments, appointments, queue] = await Promise.all([
+          api("get", "/appointments", undefined, token, { scope: "today" }),
+          api("get", "/appointments", undefined, token, { scope: "upcoming" }),
+          doctorProfile
+            ? api("get", `/doctors/${doctorProfile.id}/queue`, undefined, token, { date: localDate() })
+            : Promise.resolve([]),
+        ]);
+        setData((current) => ({ ...current, dashboardAppointments, appointments, queue }));
+      } catch (error) {
+        notify(apiError(error));
+      }
+    };
+    const interval = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(interval);
+  }, [portal, page, token, doctorProfile?.id, notify]);
 
   useEffect(() => {
     if (portal !== "patient" || page !== "book" || !selectedDoctor || !selectedDate) {
@@ -1298,6 +1342,116 @@ const WHY = [
   };
 
   const renderDoctorPage = () => {
+    if (page === "dashboard") {
+      const today = localDate();
+      const todayAppointments = data.dashboardAppointments || [];
+      const upcomingAppointments = data.appointments.filter((item) => {
+        if (["cancelled", "canceled", "completed"].includes(item.status)) return false;
+        const startsAt = new Date(`${item.appointment_date}T${String(item.start_time).slice(0, 5)}:00`);
+        return startsAt >= new Date();
+      });
+      const queue = data.queue || [];
+      const statusSummary = [
+        ["Scheduled", todayAppointments.filter((item) => item.status === "scheduled").length],
+        ["Checked in", todayAppointments.filter((item) => item.status === "checked_in").length],
+        ["In consultation", todayAppointments.filter((item) => item.status === "in_consultation").length],
+        ["Completed", todayAppointments.filter((item) => item.status === "completed").length],
+      ];
+      const maxStatusCount = Math.max(1, ...statusSummary.map(([, count]) => count));
+      const calendarDays = Array.from({ length: 7 }, (_, offset) => {
+        const day = new Date();
+        day.setDate(day.getDate() + offset);
+        const date = localDate(day);
+        return {
+          date,
+          label: day.toLocaleDateString(undefined, { weekday: "short", day: "numeric" }),
+          appointments: data.appointments.filter((item) => item.appointment_date === date),
+        };
+      });
+
+      return <>
+        <div className="metrics">
+          <Metric value={todayAppointments.length} label="Today's appointments" />
+          <Metric value={upcomingAppointments.length} label="Upcoming appointments" />
+          <Metric value={queue.length} label="Patients in queue" />
+          <Metric value={todayAppointments.filter((item) => item.status === "completed").length} label="Completed today" />
+        </div>
+        <div className="two-col">
+          <Card>
+            <h3>Daily appointment statistics</h3>
+            {statusSummary.map(([label, count]) => (
+              <div className="load-row" key={label}>
+                <div className="row"><span>{label}</span><b>{count}</b></div>
+                <span className="load-bar">
+                  <i style={{ width: `${(count / maxStatusCount) * 100}%` }} />
+                </span>
+              </div>
+            ))}
+          </Card>
+          <Card>
+            <div className="row card-heading">
+              <h3>Live patient queue</h3>
+              <Button variant="ghost" size="small" onClick={loadPageData}>Refresh</Button>
+            </div>
+            <p className="muted">Updates automatically every 15 seconds.</p>
+            {queue.length === 0 ? <p className="muted">No patients are checked in.</p> : queue.map((item) => (
+              <div className="row" key={item.appointment_id}>
+                <span>#{item.token_no} · {item.patient_name}</span>
+                <Status>{item.status}</Status>
+              </div>
+            ))}
+          </Card>
+        </div>
+        <Card>
+          <div className="row card-heading">
+            <h3>Appointment calendar · next 7 days</h3>
+            <Button variant="ghost" size="small" onClick={() => { window.location.hash = "doctor-today"; }}>Manage appointments</Button>
+          </div>
+          <div className="two-col">
+            {calendarDays.map((day) => (
+              <div className="card" key={day.date}>
+                <b>{day.label}</b>
+                {day.appointments.length === 0 ? <p className="muted">No appointments</p> : day.appointments.map((item) => (
+                  <div className="row" key={item.id}>
+                    <span>{displayTime(item.start_time)} · {item.patient_name || `Patient #${item.patient_id}`}</span>
+                    <Status>{item.status}</Status>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </Card>
+        <Card>
+          <div className="row card-heading">
+            <h3>Today's appointments · {displayDate(today)}</h3>
+            <Button variant="ghost" size="small" onClick={() => { window.location.hash = "doctor-consult"; }}>Manage consultation status</Button>
+          </div>
+          <Table columns={["Time", "Patient", "Reason", "Status", "Action"]} rows={todayAppointments.map((item) => ({
+            key: item.id,
+            cells: [
+              displayTime(item.start_time),
+              item.patient_name || `Patient #${item.patient_id}`,
+              item.reason || "—",
+              <Status key="status">{item.status}</Status>,
+              <Button key="manage" variant="ghost" size="small" onClick={() => { window.location.hash = "doctor-consult"; }}>Manage</Button>,
+            ],
+          }))} />
+        </Card>
+        <Card>
+          <h3>Upcoming appointments</h3>
+          <Table columns={["Date and time", "Patient", "Reason", "Status"]} rows={upcomingAppointments.slice(0, 8).map((item) => ({
+            key: item.id,
+            cells: [
+              `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
+              item.patient_name || `Patient #${item.patient_id}`,
+              item.reason || "—",
+              <Status key="status">{item.status}</Status>,
+            ],
+          }))} />
+        </Card>
+      </>;
+    }
+
     if (page === "today") return <>
       <Card><h3>Upcoming appointments</h3>
       <Table columns={["Date and time", "Patient", "Visit type", "Reason", "History", "Status"]} rows={data.appointments
@@ -1368,6 +1522,33 @@ const WHY = [
     </Card>;
 
     if (page === "patients") return <>
+      <Card>
+        <h3>Search patient history</h3>
+        <label>
+          Search by patient name
+          <input
+            className="search-input"
+            type="search"
+            value={patientSearch}
+            onChange={(event) => setPatientSearch(event.target.value)}
+            placeholder="Enter a patient name"
+          />
+        </label>
+        <Table columns={["Patient", "Email", "Phone", "History"]} rows={data.patients.map((patient) => ({
+          key: patient.id,
+          cells: [
+            patient.full_name,
+            patient.email,
+            patient.phone || "—",
+            <Button key="history" variant="ghost" size="small" onClick={() => runAction(async () => {
+              const history = await api("get", `/patients/${patient.id}/history`, undefined, token);
+              setSelectedPatient(patient.id);
+              setSelectedVisit({ patient_name: patient.full_name });
+              changeData("history", history);
+            }, null)}>View history</Button>,
+          ],
+        }))} empty={patientSearch ? "No patients match that name." : "No patients found."} />
+      </Card>
       <Card><h3>Upcoming patients</h3>
         <Table columns={["Date and time", "Patient", "Visit type", "Reason", "History"]} rows={data.appointments
           .filter((item) => !["cancelled", "completed"].includes(item.status))

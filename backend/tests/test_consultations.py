@@ -192,3 +192,25 @@ def test_history_is_limited_to_ten_newest_and_patient_access_is_scoped(
         "/patients/2/history",
         headers=patient_two,
     ).json() == []
+
+
+def test_doctor_can_search_appointment_patients_by_name(auth_client, test_sessions):
+    with test_sessions() as session:
+        session.add(Appointment(
+            patient_id=1,
+            doctor_id=1,
+            appointment_date=date.today(),
+            start_time=time(10, 0),
+            status="scheduled",
+            created_at=datetime.now(),
+        ))
+        session.commit()
+
+    doctor = doctor_headers(auth_client)
+    matches = auth_client.get("/patients/", headers=doctor, params={"search": "test pat"})
+    missing = auth_client.get("/patients/", headers=doctor, params={"search": "nobody"})
+
+    assert matches.status_code == 200
+    assert [patient["full_name"] for patient in matches.json()] == ["Test Patient"]
+    assert missing.status_code == 200
+    assert missing.json() == []

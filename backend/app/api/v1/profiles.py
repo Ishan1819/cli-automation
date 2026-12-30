@@ -1,6 +1,6 @@
 from datetime import datetime, time, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -9,6 +9,7 @@ from app.core.permissions import require_role
 from app.core.security import hash_password
 from app.database.connection import get_db
 from app.models.profiles import ClinicSettings, DoctorProfile, PatientProfile, StaffProfile
+from app.models.scheduling import Appointment
 from app.models.user import User
 from app.schemas.profiles import (
     ClinicSettingsResponse,
@@ -63,6 +64,29 @@ def _patient_data(profile: PatientProfile, user: User) -> dict:
         "is_active": user.is_active,
         "created_at": profile.created_at,
     }
+
+
+@patients_router.get("/", response_model=list[PatientResponse])
+def list_doctor_patients(
+    search: str | None = Query(default=None, max_length=120),
+    user: User = Depends(require_role("doctor")),
+    db: Session = Depends(get_db),
+):
+    doctor = db.scalar(select(DoctorProfile).where(DoctorProfile.user_id == user.id))
+    if not doctor:
+        raise HTTPException(status_code=404, detail="Doctor profile not found")
+    query = (
+        select(PatientProfile, User)
+        .join(User, User.id == PatientProfile.user_id)
+        .join(Appointment, Appointment.patient_id == PatientProfile.id)
+        .where(Appointment.doctor_id == doctor.id)
+        .distinct()
+        .order_by(User.full_name)
+    )
+    if search and search.strip():
+        query = query.where(User.full_name.ilike(f"%{search.strip()}%"))
+    rows = db.execute(query).all()
+    return [_patient_data(profile, account) for profile, account in rows]
 
 
 def _doctor_data(profile: DoctorProfile, user: User) -> dict:
