@@ -1,7 +1,8 @@
+import re
 from datetime import date, datetime, time
 from decimal import Decimal
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 class PatientCreate(BaseModel):
@@ -57,6 +58,21 @@ class DoctorCreate(BaseModel):
     is_active: bool = True
 
 
+_OPENING_HOURS_12_HOUR = re.compile(r"^\s*\d{1,2}:\d{2}\s*[AP]M\s*-\s*\d{1,2}:\d{2}\s*[AP]M\s*$", re.IGNORECASE)
+_OPENING_HOURS_24_HOUR = re.compile(r"^\s*\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}\s*$")
+
+
+def _normalize_opening_hours(value: str | None) -> str | None:
+    if value is None:
+        return value
+    value = value.strip()
+    if not value:
+        return None
+    if not (_OPENING_HOURS_12_HOUR.match(value) or _OPENING_HOURS_24_HOUR.match(value)):
+        raise ValueError("Working hours must look like 9:00 AM - 6:00 PM or 09:00-18:00")
+    return value
+
+
 class DoctorUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     email: EmailStr | None = None
@@ -64,10 +80,34 @@ class DoctorUpdate(BaseModel):
     password: str | None = Field(default=None, min_length=8, max_length=72)
     specialty: str | None = Field(default=None, min_length=1, max_length=100)
     qualification: str | None = Field(default=None, max_length=255)
+    opening_hours: str | None = Field(default=None, max_length=100)
     experience_years: int | None = Field(default=None, ge=0)
     consultation_fee: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
     room_no: str | None = Field(default=None, max_length=20)
     is_active: bool | None = None
+
+    @field_validator("opening_hours")
+    @classmethod
+    def validate_opening_hours(cls, value: str | None) -> str | None:
+        return _normalize_opening_hours(value)
+
+
+class DoctorProfileUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    email: EmailStr | None = None
+    phone: str | None = Field(default=None, min_length=8, max_length=20, pattern=r"^\+?[0-9 ()-]+$")
+    password: str | None = Field(default=None, min_length=8, max_length=72)
+    specialty: str | None = Field(default=None, min_length=1, max_length=100)
+    qualification: str | None = Field(default=None, max_length=255)
+    opening_hours: str | None = Field(default=None, max_length=100)
+    experience_years: int | None = Field(default=None, ge=0)
+    consultation_fee: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    room_no: str | None = Field(default=None, max_length=20)
+
+    @field_validator("opening_hours")
+    @classmethod
+    def validate_opening_hours(cls, value: str | None) -> str | None:
+        return _normalize_opening_hours(value)
 
 
 class DoctorResponse(BaseModel):
@@ -76,8 +116,10 @@ class DoctorResponse(BaseModel):
     full_name: str
     email: str | None
     phone: str | None
+    profile_picture: str | None
     specialty: str
     qualification: str | None
+    opening_hours: str | None
     experience_years: int | None
     consultation_fee: Decimal
     room_no: str | None

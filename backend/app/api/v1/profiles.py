@@ -1,6 +1,6 @@
 from datetime import datetime, time, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from app.schemas.profiles import (
     ClinicSettingsResponse,
     ClinicSettingsUpdate,
     DoctorCreate,
+    DoctorProfileUpdate,
     DoctorResponse,
     DoctorUpdate,
     PatientCreate,
@@ -23,6 +24,8 @@ from app.schemas.profiles import (
     StaffResponse,
     StaffUpdate,
 )
+from app.services.notifications import create_notification
+from app.storage import ALLOWED_AVATAR_TYPES, MAX_AVATAR_BYTES, UPLOAD_DIR
 
 
 admin_router = APIRouter(prefix="/admin", tags=["Admin management"])
@@ -69,8 +72,10 @@ def _doctor_data(profile: DoctorProfile, user: User) -> dict:
         "full_name": user.full_name,
         "email": user.email,
         "phone": user.phone,
+        "profile_picture": user.profile_picture,
         "specialty": profile.specialty,
         "qualification": profile.qualification,
+        "opening_hours": profile.opening_hours,
         "experience_years": profile.experience_years,
         "consultation_fee": profile.consultation_fee,
         "room_no": profile.room_no,
@@ -124,6 +129,82 @@ def _patient_row(db: Session, patient_id: int):
     if not row:
         raise HTTPException(status_code=404, detail="Patient not found")
     return row
+
+
+doctor_router = APIRouter(prefix="/doctors", tags=["Doctor profile"])
+
+
+@doctor_router.get("/me", response_model=DoctorResponse)
+def get_my_doctor_profile(
+    user: User = Depends(require_role("doctor")),
+    db: Session = Depends(get_db),
+):
+    profile = db.scalar(select(DoctorProfile).where(DoctorProfile.user_id == user.id))
+    if not profile:
+        raise HTTPException(status_code=404, detail="Doctor profile not found")
+    return _doctor_data(profile, user)
+
+
+@doctor_router.patch("/me", response_model=DoctorResponse)
+def update_my_doctor_profile(
+    payload: DoctorProfileUpdate,
+    user: User = Depends(require_role("doctor")),
+    db: Session = Depends(get_db),
+):
+    profile = db.scalar(select(DoctorProfile).where(DoctorProfile.user_id == user.id))
+    if not profile:
+        raise HTTPException(status_code=404, detail="Doctor profile not found")
+
+    changes = payload.model_dump(exclude_unset=True)
+    if any(changes.get(key) is None for key in ("full_name", "email", "specialty", "consultation_fee") if key in changes):
+        raise HTTPException(
+            status_code=422,
+            detail="Full name, email, specialty, and consultation fee cannot be null",
+        )
+
+    if "full_name" in changes:
+        user.full_name = changes.pop("full_name")
+    if "email" in changes:
+        email = changes.pop("email")
+        user.email = str(email).lower() if email else None
+    if "phone" in changes:
+        phone = changes.pop("phone")
+        user.phone = phone.strip() if phone else None
+    if "password" in changes:
+        user.password_hash = hash_password(changes.pop("password"))
+    for key, value in changes.items():
+        setattr(profile, key, value)
+
+    try:
+        _commit(db)
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="A user with that email or phone already exists") from None
+    return _doctor_data(profile, user)
+
+
+def _store_avatar(file: UploadFile, user_id: int) -> str:
+    content_type = file.content_type or ""
+    extension = ALLOWED_AVATAR_TYPES.get(content_type)
+    if not extension:
+        raise HTTPException(status_code=400, detail="Profile picture must be a JPEG, PNG, WebP, or GIF image.")
+    contents = file.file.read(MAX_AVATAR_BYTES + 1)
+    if len(contents) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=400, detail="Profile picture must be 2 MB or smaller.")
+    filename = f"doctor_{user_id}{extension}"
+    (UPLOAD_DIR / filename).write_bytes(contents)
+    return f"/uploads/{filename}"
+
+
+@doctor_router.post("/me/avatar")
+def upload_my_avatar(
+    file: UploadFile = File(...),
+    user: User = Depends(require_role("doctor")),
+    db: Session = Depends(get_db),
+):
+    profile_picture = _store_avatar(file, user.id)
+    user.profile_picture = profile_picture
+    _commit(db)
+    return {"profile_picture": profile_picture}
 
 
 @admin_router.get("/doctors", response_model=list[DoctorResponse])
@@ -195,6 +276,17 @@ def update_doctor(
     db: Session = Depends(get_db),
 ):
     profile, user = _doctor_row(db, doctor_id)
+    previous = {
+        "full_name": user.full_name,
+        "email": user.email,
+        "phone": user.phone,
+        "specialty": profile.specialty,
+        "qualification": profile.qualification,
+        "opening_hours": profile.opening_hours,
+        "experience_years": profile.experience_years,
+        "consultation_fee": profile.consultation_fee,
+        "room_no": profile.room_no,
+    }
     changes = payload.model_dump(exclude_unset=True)
     for key in ("full_name", "email", "specialty", "consultation_fee", "is_active"):
         if key in changes and changes[key] is None:
@@ -214,6 +306,43 @@ def update_doctor(
         setattr(profile, key, value)
     if "is_active" in payload.model_fields_set:
         profile.is_active = payload.is_active
+    current = {
+        "full_name": user.full_name,
+        "email": user.email,
+        "phone": user.phone,
+        "specialty": profile.specialty,
+        "qualification": profile.qualification,
+        "opening_hours": profile.opening_hours,
+        "experience_years": profile.experience_years,
+        "consultation_fee": profile.consultation_fee,
+        "room_no": profile.room_no,
+    }
+    labels = {
+        "full_name": "Full name",
+        "email": "Email",
+        "phone": "Phone",
+        "specialty": "Specialty",
+        "qualification": "Qualification",
+        "opening_hours": "Working hours",
+        "experience_years": "Experience",
+        "consultation_fee": "Consultation fee",
+        "room_no": "Room",
+    }
+    changed_fields = [
+        f"{labels[key]}: {previous[key] if previous[key] is not None else 'not set'} -> "
+        f"{current[key] if current[key] is not None else 'not set'}"
+        for key in labels
+        if previous[key] != current[key]
+    ]
+    if changed_fields:
+        create_notification(
+            db,
+            user_id=user.id,
+            notification_type="profile_updated",
+            title="Your profile was updated by the administrator",
+            message="The administrator changed the following fields:\n"
+            + "\n".join(f"- {item}" for item in changed_fields),
+        )
     _commit(db)
     return _doctor_data(profile, user)
 

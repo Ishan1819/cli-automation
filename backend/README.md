@@ -74,6 +74,8 @@ These endpoints require an admin bearer token:
 - `/admin/doctors`, `/admin/staff`, and `/admin/patients` support `GET`, `POST`, and item-level `GET`, `PUT`, and `DELETE`.
 - `/admin/clinic-settings` supports `GET` and `PUT`.
 - Patients can read and update their own profile at `/patients/me/profile` with `GET` and `PATCH`.
+- Doctors can read and update their own profile at `/doctors/me` with `GET` and `PATCH` (name, email, phone, specialty, qualification, working hours, experience, consultation fee, room, and an optional password). Updating a doctor through `/admin/doctors/{id}` creates a `profile_updated` notification for that doctor listing the changed fields; doctors read it on the Notifications tab.
+- Doctor profile pictures are uploaded with `POST /doctors/me/avatar` (multipart form field `file`, JPEG/PNG/WebP/GIF, max 2 MB) and served from `/uploads`; the path is stored in `users.profile_picture`.
 
 Creating a doctor through the admin profile endpoint or `/auth/doctor/signup` also creates their login account. Pharmacist staff entries need an email and password to enable login; pharmacist signup submissions must be activated through the admin staff endpoint. An initial admin account must already exist in `users`.
 

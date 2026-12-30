@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
@@ -13,6 +13,7 @@ from app.models.scheduling import Appointment
 from app.models.user import User
 from app.schemas.appointments import (
     AppointmentCreate,
+    AppointmentReschedule,
     AppointmentResponse,
     DoctorQueueEntry,
     PatientQueueEntry,
@@ -21,10 +22,11 @@ from app.services.appointment_slots import (
     available_slot_times,
     lock_doctor_schedule,
 )
-from app.services.waiting_list import notify_next_waiting_patient
-from app.services.notifications import create_notification
-from app.services.appointment_booking import create_patient_appointment
 from app.services.appointment_notifications import cancel_pending_appointment_notifications
+from app.services.appointment_booking import create_patient_appointment
+from app.services.appointment_notifications import reschedule_appointment_notifications
+from app.services.notifications import create_notification
+from app.services.waiting_list import notify_next_waiting_patient
 
 
 router = APIRouter(tags=["Appointments and queue"])
@@ -163,6 +165,64 @@ def cancel_appointment(
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="Unable to release this appointment slot") from exc
+    db.refresh(appointment)
+    return appointment
+
+
+@router.post(
+    "/appointments/{appointment_id}/reschedule",
+    response_model=AppointmentResponse,
+)
+def reschedule_appointment(
+    appointment_id: int,
+    payload: AppointmentReschedule,
+    user: User = Depends(require_role("patient")),
+    db: Session = Depends(get_db),
+):
+    patient = _patient_profile(db, user)
+    appointment = db.get(Appointment, appointment_id)
+    if not appointment or appointment.patient_id != patient.id:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if appointment.status.lower() in CANCELLED_STATUSES or appointment.status in {
+        "completed",
+        "in_consultation",
+        "checked_in",
+        "no_show",
+    }:
+        raise HTTPException(status_code=409, detail="This appointment cannot be rescheduled")
+
+    lock_doctor_schedule(db, appointment.doctor_id)
+    db.refresh(appointment)
+    now = _now()
+    current_start = datetime.combine(appointment.appointment_date, appointment.start_time)
+    if current_start <= now + timedelta(hours=1):
+        raise HTTPException(
+            status_code=409,
+            detail="Rescheduling is allowed only more than 1 hour before the appointment",
+        )
+
+    new_start = datetime.combine(payload.appointment_date, payload.start_time)
+    if new_start <= now:
+        raise HTTPException(status_code=422, detail="The new date and time must be in the future")
+
+    same_slot = (
+        payload.appointment_date == appointment.appointment_date
+        and payload.start_time == appointment.start_time
+    )
+    if not same_slot and payload.start_time not in available_slot_times(
+        db, appointment.doctor_id, payload.appointment_date
+    ):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That slot is no longer available. Please choose another time.")
+
+    appointment.appointment_date = payload.appointment_date
+    appointment.start_time = payload.start_time
+    reschedule_appointment_notifications(db, appointment)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Unable to reschedule this appointment") from exc
     db.refresh(appointment)
     return appointment
 

@@ -1,9 +1,11 @@
+from contextlib import asynccontextmanager
 import logging
 import logging
 import time
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 logging.basicConfig(
     level=logging.INFO,
@@ -19,16 +21,27 @@ from app.api.v1.consultations import router as consultations_router
 from app.api.v1.feedback import router as feedback_router
 from app.api.v1.health import router as health_router
 from app.api.v1.notifications import router as notifications_router
-from app.api.v1.profiles import admin_router, patients_router
+from app.api.v1.profiles import admin_router, doctor_router, patients_router
 from app.api.v1.pharmacy import router as pharmacy_router
 from app.api.v1.scheduling import router as scheduling_router
 from app.api.v1.waitlist import router as waitlist_router
 from app.api.v1.whatsapp import router as whatsapp_router
 from app.core.config import get_settings
+from app.database.connection import ensure_profile_picture_column
+from app.storage import UPLOAD_DIR
 
 
 settings = get_settings()
-app = FastAPI(title=settings.app_name)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_profile_picture_column()
+    yield
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 logger = logging.getLogger("app.http")
 
 
@@ -69,6 +82,7 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(doctor_router)
 app.include_router(patients_router)
 app.include_router(scheduling_router)
 app.include_router(appointments_router)

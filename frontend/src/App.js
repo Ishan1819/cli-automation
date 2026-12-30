@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Bell,
   CalendarDays,
+  Check,
   ClipboardList,
   HeartPulse,
   Home,
@@ -38,6 +39,8 @@ const ROLES = [
       ["queue", "Patient queue"],
       ["patients", "Patient history"],
       ["consult", "Consultation"],
+      ["notif", "Notifications"],
+      ["profile", "Profile"],
     ],
   },
   {
@@ -118,6 +121,20 @@ function apiError(error) {
   return error.response?.data?.detail || error.message || "Request failed.";
 }
 
+function mediaUrl(path) {
+  if (!path) return "";
+  return /^https?:\/\//.test(path) ? path : `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+async function uploadAvatar(path, file, token) {
+  const form = new FormData();
+  form.append("file", file);
+  const { data } = await axios.post(`${API_BASE}${path}`, form, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return data;
+}
+
 function localDate(value = new Date()) {
   const offset = value.getTimezoneOffset() * 60000;
   return new Date(value.getTime() - offset).toISOString().slice(0, 10);
@@ -137,6 +154,12 @@ function displayStatus(value) {
 
 function money(value) {
   return new Intl.NumberFormat(undefined, { style: "currency", currency: "INR" }).format(Number(value || 0));
+}
+
+function canRescheduleAppointment(appointment) {
+  if (!["confirmed", "scheduled"].includes(String(appointment.status || "").toLowerCase())) return false;
+  const start = new Date(`${appointment.appointment_date}T${String(appointment.start_time).slice(0, 5)}:00`);
+  return start.getTime() - Date.now() > 60 * 60 * 1000;
 }
 
 function FeedbackPage({ token }) {
@@ -234,6 +257,95 @@ function Empty({ message = "No records found." }) {
   return <Card><p className="muted">{message}</p></Card>;
 }
 
+function DoctorProfilePage({ token, profile, onUpdated }) {
+  const [formKey, setFormKey] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (!saved) return undefined;
+    const timeout = window.setTimeout(() => setSaved(false), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [saved]);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setNotice("");
+    setSaved(false);
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      full_name: form.get("full_name"),
+      email: form.get("email"),
+      phone: form.get("phone") || null,
+      specialty: form.get("specialty"),
+      qualification: form.get("qualification") || null,
+      opening_hours: form.get("opening_hours") || null,
+      experience_years: form.get("experience_years") ? Number(form.get("experience_years")) : null,
+      consultation_fee: form.get("consultation_fee"),
+      room_no: form.get("room_no") || null,
+    };
+    const password = form.get("password");
+    if (password) payload.password = password;
+    try {
+      const updated = await api("patch", "/doctors/me", payload, token);
+      const avatar = form.get("profile_picture");
+      if (avatar instanceof File && avatar.size > 0) {
+        const uploaded = await uploadAvatar("/doctors/me/avatar", avatar, token);
+        updated.profile_picture = uploaded.profile_picture;
+      }
+      onUpdated(updated);
+      setFormKey((value) => value + 1);
+      setNotice("");
+      setSaved(true);
+    } catch (requestError) {
+      setError(apiError(requestError));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <Card>
+    <div className="row card-heading"><h3>My profile</h3></div>
+    <div className="row">
+      {profile.profile_picture ? (
+        <img className="avatar" src={mediaUrl(profile.profile_picture)} alt={profile.full_name} style={{ width: 72, height: 72, objectFit: "cover" }} />
+      ) : (
+        <span className="avatar" style={{ width: 72, height: 72, fontSize: 28 }}>{profile.full_name?.charAt(0).toUpperCase()}</span>
+      )}
+      <div>
+        <b>{profile.full_name}</b>
+        <p className="muted">{profile.specialty}{profile.qualification ? ` · ${profile.qualification}` : ""}</p>
+      </div>
+    </div>
+    <form key={formKey} className="form-grid" onSubmit={submit}>
+      <label>Full name<input name="full_name" required defaultValue={profile.full_name} /></label>
+      <label>Email<input name="email" type="email" required defaultValue={profile.email || ""} /></label>
+      <label>Phone<input name="phone" defaultValue={profile.phone || ""} /></label>
+      <label>Specialty<input name="specialty" required defaultValue={profile.specialty} /></label>
+      <label>Qualification<input name="qualification" defaultValue={profile.qualification || ""} /></label>
+      <label>Working hours<input name="opening_hours" defaultValue={profile.opening_hours || ""} placeholder="9:00 AM - 6:00 PM" /></label>
+      <label>Experience (years)<input name="experience_years" type="number" min="0" defaultValue={profile.experience_years ?? ""} /></label>
+      <label>Consultation fee<input name="consultation_fee" required defaultValue={String(profile.consultation_fee)} /></label>
+      <label>Room number<input name="room_no" defaultValue={profile.room_no || ""} /></label>
+      <label>Profile picture<input name="profile_picture" type="file" accept="image/*" /></label>
+      <label>New password (optional)<input name="password" type="password" minLength={8} autoComplete="new-password" /></label>
+      {error && <p className="auth-error" role="alert">{error}</p>}
+      {notice && <p className="text-emerald-700" role="status">{notice}</p>}
+      <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save profile"}</Button>
+    </form>
+    {saved && (
+      <div className="profile-saved" role="status">
+        <span className="profile-saved-check"><Check size={16} strokeWidth={3} /></span>
+        Profile saved
+      </div>
+    )}
+  </Card>;
+}
+
 function Table({ columns, rows, empty = "No records found." }) {
   return (
     <div className="table-wrap">
@@ -291,6 +403,12 @@ function App() {
   const [consultationAppointment, setConsultationAppointment] = useState(null);
   const [activeConsultation, setActiveConsultation] = useState(null);
   const [prescriptionConsultationId, setPrescriptionConsultationId] = useState(null);
+  const [editingDoctor, setEditingDoctor] = useState(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState(null);
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduleTime, setRescheduleTime] = useState("");
+  const [rescheduleError, setRescheduleError] = useState("");
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
 
   const [portal, page] = route.split("-");
   const role = ROLES.find((item) => item.key === portal);
@@ -376,11 +494,13 @@ function App() {
           changeData("profile", await api("get", "/patients/me/profile", undefined, token));
         }
       } else if (role.key === "doctor") {
-        const [appointments, doctors] = await Promise.all([
+        const [appointments, doctors, profile, notifications] = await Promise.all([
           api("get", "/appointments", undefined, token, { scope: "upcoming" }),
           api("get", "/doctors"),
+          api("get", "/doctors/me", undefined, token),
+          api("get", "/notifications", undefined, token, { limit: 50 }),
         ]);
-        setData((current) => ({ ...current, appointments, doctors }));
+        setData((current) => ({ ...current, appointments, doctors, profile, notifications }));
         const ownDoctor = doctors.find((doctor) => doctor.user_id === user.id);
         if (page === "queue" && ownDoctor) {
           changeData("queue", await api("get", `/doctors/${ownDoctor.id}/queue`, undefined, token, { date: localDate() }));
@@ -592,15 +712,47 @@ function App() {
     "Appointment cancelled.",
   );
 
+  const openReschedule = (appointment) => {
+    setRescheduleTarget(appointment);
+    setRescheduleDate(String(appointment.appointment_date));
+    setRescheduleTime(String(appointment.start_time).slice(0, 5));
+    setRescheduleError("");
+  };
+
+  const submitReschedule = async (event) => {
+    event.preventDefault();
+    if (!rescheduleTarget) return;
+    setRescheduleBusy(true);
+    setRescheduleError("");
+    try {
+      const updated = await api("post", `/appointments/${rescheduleTarget.id}/reschedule`, {
+        appointment_date: rescheduleDate,
+        start_time: `${rescheduleTime}:00`,
+      }, token);
+      changeData("appointments", data.appointments.map((item) => item.id === updated.id ? updated : item));
+      setRescheduleTarget(null);
+      notify("Appointment rescheduled.");
+    } catch (error) {
+      setRescheduleError(apiError(error));
+    } finally {
+      setRescheduleBusy(false);
+    }
+  };
+
   const payInvoice = (invoiceId) => runAction(
     () => api("post", `/invoices/${invoiceId}/pay`, { method: "upi" }, token),
     "Payment recorded.",
   );
 
-  const markRead = (notificationId) => runAction(
-    () => api("patch", `/notifications/${notificationId}/read`, {}, token),
-    "Notification marked as read.",
-  );
+const markRead = (notificationId) => runAction(
+  async () => {
+    await api("patch", `/notifications/${notificationId}/read`, {}, token);
+    changeData("notifications", data.notifications.map((item) => (
+      item.id === notificationId ? { ...item, is_read: true } : item
+    )));
+  },
+  "Notification marked as read.",
+);
 
   const startConsultation = async (appointmentId) => {
     const succeeded = await runAction(async () => {
@@ -628,25 +780,32 @@ function App() {
     }, "Consultation completed.");
   };
 
-  const appointmentRows = (items, adminMode = false) => {
+  const appointmentRows = (items, adminMode = false, actions = null) => {
     const patientNames = new Map(data.patients.map((item) => [item.id, item.full_name]));
     const doctorNames = new Map(data.doctors.map((item) => [item.id, item.full_name]));
-    return items.map((item) => ({
-      key: item.id,
-      cells: [
-        `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
-        adminMode ? patientNames.get(item.patient_id) || `Patient #${item.patient_id}` : doctorNames.get(item.doctor_id) || `Doctor #${item.doctor_id}`,
-        <Status key="status">{item.status}</Status>,
-        adminMode && item.status === "confirmed"
-          ? <Button key="checkin" size="small" onClick={() => runAction(
-            () => api("post", `/admin/appointments/${item.id}/check-in`, {}, token),
-            "Patient checked in.",
-          )}>Check in</Button>
-          : item.status === "confirmed" && portal === "patient"
-            ? <Button key="cancel" variant="ghost" size="small" onClick={() => cancelAppointment(item.id)}>Cancel</Button>
-            : null,
-      ],
-    }));
+    return items.map((item) => {
+      const rowActions = [];
+      if (adminMode && item.status === "confirmed") {
+        rowActions.push(<Button key="checkin" size="small" onClick={() => runAction(
+          () => api("post", `/admin/appointments/${item.id}/check-in`, {}, token),
+          "Patient checked in.",
+        )}>Check in</Button>);
+      } else if (item.status === "confirmed" && portal === "patient") {
+        if (actions?.onCancel) rowActions.push(<Button key="cancel" variant="ghost" size="small" onClick={() => actions.onCancel(item.id)}>Cancel</Button>);
+        if (actions?.onReschedule && canRescheduleAppointment(item)) {
+          rowActions.push(<Button key="reschedule" size="small" onClick={() => actions.onReschedule(item)}>Reschedule</Button>);
+        }
+      }
+      return {
+        key: item.id,
+        cells: [
+          `${displayDate(item.appointment_date)} ${displayTime(item.start_time)}`,
+          adminMode ? patientNames.get(item.patient_id) || `Patient #${item.patient_id}` : doctorNames.get(item.doctor_id) || `Doctor #${item.doctor_id}`,
+          <Status key="status">{item.status}</Status>,
+          rowActions.length ? rowActions : "—",
+        ],
+      };
+    });
   };
 
 const FEATURES = [
@@ -673,7 +832,19 @@ const WHY = [
 
   const renderHome = () => (
     <div className="home">
-      <nav className="home-nav"><Logo /><span>Clinova — Smart clinic management</span></nav>
+      <nav className="home-nav">
+        <Logo />
+        <div className="nav-links">
+          <a href="#features">Features</a>
+          <a href="#departments">Departments</a>
+          <a href="#contact">Contact</a>
+        </div>
+        <div className="nav-actions">
+          <Button>Patient portal</Button>
+          <Button variant="ghost">Doctor portal</Button>
+        </div>
+      </nav>
+
       <section className="hero">
         <div>
           <h1>Better care, simpler clinic.</h1>
@@ -685,6 +856,61 @@ const WHY = [
         </div>
         <div className="hero-art">
           <video className="hero-video" src="/videos/consultation.mp4" autoPlay loop muted playsInline />
+        </div>
+      </section>
+
+      <section className="home-stats" id="stats">
+        <div className="stat-grid">
+          {[
+            { value: "10k+", label: "Patients served" },
+            { value: "200+", label: "Doctors on board" },
+            { value: "50k+", label: "Appointments booked" },
+            { value: "24/7", label: "Queue tracking" },
+          ].map((stat, index) => (
+            <div className="stat-card" key={index}>
+              <b>{stat.value}</b><span>{stat.label}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="steps" id="how-it-works">
+        <div className="two-col">
+          <div>
+            <h3 className="section-heading">How it works</h3>
+            <p className="muted" style={{ maxWidth: "42ch" }}>From booking to billing in four simple steps.</p>
+          </div>
+          <div className="step-grid">
+            {[
+              { number: "01", title: "Book an appointment", body: "Pick your doctor, date, and time slot in a few taps." },
+              { number: "02", title: "Track the live queue", body: "See your token number and position in real time." },
+              { number: "03", title: "Consult & e-prescription", body: "Doctors issue digital prescriptions you can share anywhere." },
+              { number: "04", title: "Pay & manage bills", body: "Clear invoices with UPI payment and due tracking." },
+            ].map((step, index) => (
+              <div className="step-card" key={index}>
+                <span className="step-number">{step.number}</span>
+                <h4>{step.title}</h4>
+                <p className="muted">{step.body}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="features" id="features">
+        <div className="two-col reverse">
+          <div className="feature-grid">
+            {FEATURES.map((feature, index) => (
+              <div className="feature-card" key={index}>
+                <h4>{feature.title}</h4>
+                <p className="muted">{feature.body}</p>
+              </div>
+            ))}
+          </div>
+          <div>
+            <h3 className="section-heading">Features</h3>
+            <p className="muted" style={{ maxWidth: "42ch" }}>Everything a modern clinic needs, built to stay out of your way.</p>
+          </div>
         </div>
       </section>
       <section className="quotes alt">
@@ -700,22 +926,6 @@ const WHY = [
                 <span className="muted">{quote.author}</span>
               </div>
             ))}
-          </div>
-        </div>
-      </section>
-      <section className="features">
-        <div className="two-col reverse">
-          <div className="feature-grid">
-            {FEATURES.map((feature, index) => (
-              <div className="feature-card" key={index}>
-                <h4>{feature.title}</h4>
-                <p className="muted">{feature.body}</p>
-              </div>
-            ))}
-          </div>
-          <div>
-            <h3 className="section-heading">Features</h3>
-            <p className="muted" style={{ maxWidth: "42ch" }}>Everything a modern clinic needs, built to stay out of your way.</p>
           </div>
         </div>
       </section>
@@ -752,7 +962,40 @@ const WHY = [
           ))}
         </div>
       </section>
-      <footer>© {new Date().getFullYear()} Clinova. Smart clinic management platform.</footer>
+
+      <section className="dark-footer">
+        <div className="footer-quote">
+          <p>"Caring for every patient, every visit, every day — because your health is our promise."</p>
+          <span className="footer-quote-author">— Clinova Care Team</span>
+        </div>
+        <div className="footer-grid">
+          <div className="footer-col">
+            <h4>About us</h4>
+            <p className="muted">Clinova is a smart clinic management platform built for small and mid-size clinics. Simple by design, powerful by choice.</p>
+          </div>
+          <div className="footer-col">
+            <h4>Departments</h4>
+            <ul className="footer-list">
+              <li><a href="#">Cardiology</a></li>
+              <li><a href="#">Dentistry</a></li>
+              <li><a href="#">Pediatrics</a></li>
+              <li><a href="#">Orthopedics</a></li>
+              <li><a href="#">Gynecology</a></li>
+              <li><a href="#">General Medicine</a></li>
+            </ul>
+          </div>
+          <div className="footer-col">
+            <h4>Contact</h4>
+            <ul className="footer-list">
+              <li><a href="#">clinova@example.com</a></li>
+              <li><a href="#">+91 90000 00000</a></li>
+              <li><a href="#">124 Health Street, Medical City</a></li>
+              <li><a href="#">Mon–Sat, 9:00 AM – 6:00 PM</a></li>
+            </ul>
+          </div>
+        </div>
+        <div className="footer-bottom">© {new Date().getFullYear()} Clinova. Smart clinic management platform.</div>
+      </section>
     </div>
   );
 
@@ -960,9 +1203,30 @@ const WHY = [
       )}
     </Card>;
 
-    if (page === "track") return <Card><h3>My appointments</h3>
-      <Table columns={["Date and time", "Doctor", "Status", "Action"]} rows={appointmentRows(data.appointments)} />
-    </Card>;
+    if (page === "track") return <>
+      <Card><h3>My appointments</h3>
+        <Table columns={["Date and time", "Doctor", "Status", "Action"]}
+          rows={appointmentRows(data.appointments, false, { onReschedule: openReschedule, onCancel: cancelAppointment })} />
+      </Card>
+      {rescheduleTarget && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Reschedule appointment">
+        <div className="modal-card">
+          <div className="row card-heading">
+            <h3>Reschedule appointment</h3>
+            <Button variant="ghost" size="small" onClick={() => setRescheduleTarget(null)}>Close</Button>
+          </div>
+          <p className="muted">
+            {(data.doctors.find((doctor) => doctor.id === rescheduleTarget.doctor_id)?.full_name || "Doctor")} · Current:{" "}
+            {displayDate(rescheduleTarget.appointment_date)} {displayTime(rescheduleTarget.start_time)}
+          </p>
+          <form className="form-grid" onSubmit={submitReschedule}>
+            <label>New date<input type="date" required min={localDate()} value={rescheduleDate} onChange={(event) => setRescheduleDate(event.target.value)} /></label>
+            <label>New time<input type="time" required value={rescheduleTime} onChange={(event) => setRescheduleTime(event.target.value)} /></label>
+            {rescheduleError && <p className="auth-error" role="alert">{rescheduleError}</p>}
+            <Button type="submit" disabled={rescheduleBusy}>{rescheduleBusy ? "Rescheduling…" : "Confirm reschedule"}</Button>
+          </form>
+        </div>
+      </div>}
+    </>;
 
     if (page === "queue") return <Card><h3>My queue</h3>
       <Table columns={["Doctor", "Date", "Token", "Position", "Patients ahead", "Status"]} rows={data.queue.map((item) => ({
@@ -1200,6 +1464,31 @@ const WHY = [
         </Card>}
       </>;
     }
+    if (page === "profile") {
+      return data.profile ? (
+        <DoctorProfilePage
+          token={token}
+          profile={data.profile}
+          onUpdated={(profile) => changeData("profile", profile)}
+        />
+      ) : <Empty message="Profile not found." />;
+    }
+    if (page === "notif") {
+      return data.notifications.length ? (
+        <Card>
+          <div className="row card-heading"><h3>Notifications</h3></div>
+          {data.notifications.map((item) => (
+            <div className="row" key={item.id}>
+              <span>
+                <b>{item.title}</b><br />{item.message}<br />
+                <small>{new Date(item.created_at).toLocaleString()}</small>
+              </span>
+              {item.is_read ? <Status>read</Status> : <Button size="small" variant="ghost" onClick={() => markRead(item.id)}>Mark read</Button>}
+            </div>
+          ))}
+        </Card>
+      ) : <Empty message="No notifications." />;
+    }
     return <Empty />;
   };
 
@@ -1237,14 +1526,65 @@ const WHY = [
     </Card>;
 
     if (page === "staff") return <>
-      <Card><h3>Doctors</h3><Table columns={["Name", "Specialty", "Email", "Fee", "Active"]} rows={data.doctors.map((item) => ({
-        key: item.id,
-        cells: [item.full_name, item.specialty, item.email, money(item.consultation_fee), item.is_active ? "Yes" : "No"],
-      }))} /></Card>
+      <Card>
+        <div className="row card-heading"><h3>Doctors</h3><span className="muted">Click a doctor or Edit to change their profile.</span></div>
+        <Table columns={["Photo", "Name", "Specialty", "Email", "Fee", "Active", "Action"]} rows={data.doctors.map((item) => ({
+          key: item.id,
+          cells: [
+            item.profile_picture ? <img className="avatar" src={mediaUrl(item.profile_picture)} alt="" style={{ width: 36, height: 36, objectFit: "cover", borderRadius: "50%" }} /> : <span className="avatar" style={{ width: 36, height: 36, fontSize: 16 }}>{item.full_name?.charAt(0).toUpperCase()}</span>,
+            <Button size="small" variant="ghost" onClick={() => setEditingDoctor(item)}>{item.full_name}</Button>,
+            item.specialty,
+            item.email || "—",
+            money(item.consultation_fee),
+            item.is_active ? "Yes" : "No",
+            <Button size="small" onClick={() => setEditingDoctor(item)}>Edit</Button>,
+          ],
+        }))} />
+      </Card>
       <Card><h3>Staff</h3><Table columns={["Name", "Role", "Email", "Phone", "Active"]} rows={data.staff.map((item) => ({
         key: item.id,
         cells: [item.full_name, item.staff_role, item.email || "—", item.phone || "—", item.is_active ? "Yes" : "No"],
       }))} /></Card>
+      {editingDoctor && <Card>
+        <div className="row card-heading">
+          <h3>Edit {editingDoctor.full_name}</h3>
+          <Button variant="ghost" size="small" onClick={() => setEditingDoctor(null)}>Close</Button>
+        </div>
+        {editingDoctor.profile_picture && <img className="avatar" src={mediaUrl(editingDoctor.profile_picture)} alt="" style={{ width: 64, height: 64, objectFit: "cover", borderRadius: "50%" }} />}
+        <form className="form-grid" onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const payload = {
+            full_name: form.get("full_name"),
+            email: form.get("email"),
+            phone: form.get("phone") || null,
+            specialty: form.get("specialty"),
+            qualification: form.get("qualification") || null,
+            opening_hours: form.get("opening_hours") || null,
+            experience_years: form.get("experience_years") ? Number(form.get("experience_years")) : null,
+            consultation_fee: form.get("consultation_fee"),
+            room_no: form.get("room_no") || null,
+            is_active: form.get("is_active") === "on",
+          };
+          runAction(async () => {
+            const updated = await api("put", `/admin/doctors/${editingDoctor.id}`, payload, token);
+            setEditingDoctor(null);
+            changeData("doctors", data.doctors.map((doctor) => doctor.id === updated.id ? updated : doctor));
+          }, "Doctor updated. The doctor will be notified.");
+        }}>
+          <label>Full name<input name="full_name" required defaultValue={editingDoctor.full_name} /></label>
+          <label>Email<input name="email" type="email" required defaultValue={editingDoctor.email || ""} /></label>
+          <label>Phone<input name="phone" defaultValue={editingDoctor.phone || ""} /></label>
+          <label>Specialty<input name="specialty" required defaultValue={editingDoctor.specialty} /></label>
+          <label>Qualification<input name="qualification" defaultValue={editingDoctor.qualification || ""} /></label>
+          <label>Working hours<input name="opening_hours" defaultValue={editingDoctor.opening_hours || ""} placeholder="9:00 AM - 6:00 PM" /></label>
+          <label>Experience (years)<input name="experience_years" type="number" min="0" defaultValue={editingDoctor.experience_years ?? ""} /></label>
+          <label>Consultation fee<input name="consultation_fee" required defaultValue={String(editingDoctor.consultation_fee)} /></label>
+          <label>Room number<input name="room_no" defaultValue={editingDoctor.room_no || ""} /></label>
+          <label className="checkbox-label"><input type="checkbox" name="is_active" defaultChecked={editingDoctor.is_active} /> Active account</label>
+          <Button type="submit" disabled={loading}>Save changes</Button>
+        </form>
+      </Card>}
     </>;
 
     if (page === "sched") return <ScheduleManager

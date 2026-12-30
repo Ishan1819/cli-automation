@@ -37,6 +37,41 @@ def schedule_appointment_notifications(
         )
 
 
+def reschedule_appointment_notifications(db: Session, appointment: Appointment) -> None:
+    now = datetime.now()
+    starts_at = datetime.combine(appointment.appointment_date, appointment.start_time)
+    reminders = {
+        "reminder_3h": starts_at - timedelta(hours=3),
+        "reminder_30m": starts_at - timedelta(minutes=30),
+    }
+    for notification_type, scheduled_for in reminders.items():
+        notification = db.scalar(
+            select(AppointmentNotification).where(
+                AppointmentNotification.appointment_id == appointment.id,
+                AppointmentNotification.notification_type == notification_type,
+            )
+        )
+        if notification is None:
+            if scheduled_for > now:
+                db.add(AppointmentNotification(
+                    appointment_id=appointment.id,
+                    notification_type=notification_type,
+                    scheduled_for=scheduled_for,
+                    status="scheduled",
+                    attempts=0,
+                    created_at=now,
+                ))
+            continue
+        notification.scheduled_for = scheduled_for
+        if scheduled_for > now:
+            notification.status = "scheduled"
+            notification.attempts = 0
+            notification.last_error = None
+            notification.sent_at = None
+        else:
+            notification.status = "cancelled"
+
+
 def schedule_feedback_notification(db: Session, appointment: Appointment) -> None:
     db.add(
         AppointmentNotification(

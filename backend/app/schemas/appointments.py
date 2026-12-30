@@ -17,6 +17,18 @@ class AppointmentCreate(BaseModel):
         return value
 
 
+class AppointmentReschedule(BaseModel):
+    appointment_date: date
+    start_time: time
+
+    @field_validator("start_time")
+    @classmethod
+    def require_local_time(cls, value: time) -> time:
+        if value.utcoffset() is not None:
+            raise ValueError("start_time must be a local time without a timezone offset")
+        return value
+
+
 class AppointmentResponse(BaseModel):
     id: int
     patient_id: int

@@ -1,0 +1,47 @@
+CLINOVA - RUN COMMANDS & CREDENTIALS
+====================================
+
+BACKEND (cl-au/backend):
+cd "D:\Ishan backup 23.11.2026\clinic-automation\cl-au\backend"
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --log-level info --no-access-log
+
+NGROK (expose backend for Twilio webhook):
+ngrok http 8000
+
+FRONTEND (cl-au/frontend):
+cd "D:\Ishan backup 23.11.2026\clinic-automation\cl-au\frontend"
+npm start
+
+CELERY WORKER (cl-au/backend):
+cd "D:\Ishan backup 23.11.2026\clinic-automation\cl-au\backend"
+.\.venv\Scripts\python.exe -m celery -A app.tasks.whatsapp_celery_app:app worker --loglevel=INFO --pool=solo
+
+CELERY BEAT (cl-au/backend):
+cd "D:\Ishan backup 23.11.2026\clinic-automation\cl-au\backend"
+.\.venv\Scripts\python.exe -m celery -A app.tasks.whatsapp_celery_app:app beat --loglevel=INFO
+
+====================================
+ACCOUNTS (emails; passwords are hashed and not recoverable)
+====================================
+
+ADMIN:
+  Email: admin@clinova.demo
+  Name: Neha Kulkarni
+  Password: Admin@123
+
+DOCTORS:
+  Email: meera.iyer@clinova.demo   (Dr. Meera Iyer)
+  Email: arjun.rao@clinova.demo    (Dr. Arjun Rao)
+  Email: sana.khan@clinova.demo    (Dr. Sana Khan)
+  Email: vikram.shah@clinova.demo  (Dr. Vikram Shah)
+  Password: Doctor@123
+PHARMACIST:
+  Email: pharmacist@clinova.demo
+  Name: Rahul Desai
+  Password: Pharma@123
+
+PATIENT:
+  Patient1 (id 7) - sign in via phone + OTP (no password)
+
+NOTE: Passwords are stored hashed. Reset via DB or use signup flow to create new accounts.
+Patient login uses mobile number + OTP (no password required).
