@@ -10,7 +10,7 @@ from sqlalchemy import select
 from twilio.request_validator import RequestValidator
 
 from app.main import app
-from app.models.profiles import DoctorProfile
+from app.models.profiles import DoctorProfile, PatientProfile
 from app.models.appointment_notifications import AppointmentNotification
 from app.models.scheduling import Appointment, DoctorSchedule
 from app.models.user import User
@@ -108,6 +108,7 @@ def test_whatsapp_booking_confirms_existing_appointment_and_deduplicates_deliver
     assert first_reply.status_code == 200
     assert "1. Book on the website" in first_reply.text
     assert "2. Book here on WhatsApp" in first_reply.text
+    assert "3. Reschedule my appointment" in first_reply.text
 
     otp_reply = send_twilio_message(client, "SM-channel", "2")
     assert "sent a 6-digit OTP" in otp_reply.text
@@ -157,6 +158,105 @@ def test_whatsapp_booking_confirms_existing_appointment_and_deduplicates_deliver
         assert len(db.scalars(select(Appointment)).all()) == 1
 
 
+def test_whatsapp_patient_can_confirm_reschedule_and_remove_old_appointment(
+    whatsapp_client,
+):
+    client, test_sessions, _redis, appointment_date, sent_messages = whatsapp_client
+    second_date = appointment_date + timedelta(days=1)
+    with test_sessions() as db:
+        old_appointment = Appointment(
+            patient_id=1,
+            doctor_id=1,
+            appointment_date=appointment_date,
+            start_time=time(9, 0),
+            status="confirmed",
+            created_at=datetime.now(),
+        )
+        another_appointment = Appointment(
+            patient_id=1,
+            doctor_id=1,
+            appointment_date=second_date,
+            start_time=time(9, 0),
+            status="confirmed",
+            created_at=datetime.now(),
+        )
+        db.add_all([old_appointment, another_appointment])
+        db.commit()
+        old_appointment_id = old_appointment.id
+        another_appointment_id = another_appointment.id
+        db.add(
+            DoctorSchedule(
+                doctor_id=1,
+                weekday=second_date.weekday(),
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                slot_minutes=30,
+                is_active=True,
+                created_at=datetime.now(),
+            )
+        )
+        db.commit()
+
+    start = send_twilio_message(client, "SM-reschedule-start", "I want to reschedule my appointment")
+    assert "sent a 6-digit OTP" in start.text
+    otp = re.search(r"\b(\d{6})\b", sent_messages[-1]["body"]).group(1)
+
+    options = send_twilio_message(client, "SM-reschedule-otp", otp)
+    assert "Your upcoming appointments:" in options.text
+    assert "Test Doctor" in options.text
+    assert appointment_date.strftime("%b %d, %Y") in options.text
+    assert second_date.strftime("%b %d, %Y") in options.text
+
+    selected = send_twilio_message(client, "SM-reschedule-select", "2")
+    assert "What new date and time" in selected.text
+    proposed = send_twilio_message(
+        client,
+        "SM-reschedule-date-time",
+        f"{second_date.isoformat()} at 9:30 AM",
+    )
+    assert "Please confirm the rescheduled appointment" in proposed.text
+    assert "9:30 AM" in proposed.text
+
+    confirmed = send_twilio_message(client, "SM-reschedule-confirm", "YES")
+    assert "Your appointment has been rescheduled and confirmed." in confirmed.text
+    assert "Your previous appointment has been removed." in confirmed.text
+
+    with test_sessions() as db:
+        assert db.get(Appointment, old_appointment_id) is not None
+        assert db.get(Appointment, another_appointment_id) is None
+        replacements = db.scalars(select(Appointment)).all()
+        assert len(replacements) == 2
+        replacement = next(item for item in replacements if item.id != old_appointment_id)
+        assert replacement.appointment_date == second_date
+        assert replacement.start_time == time(9, 30)
+        reminders = db.scalars(
+            select(AppointmentNotification).where(
+                AppointmentNotification.appointment_id == replacement.id
+            )
+        ).all()
+        assert {item.notification_type for item in reminders} == {
+            "reminder_3h",
+            "reminder_30m",
+        }
+
+
+def test_whatsapp_reschedule_without_upcoming_appointments(whatsapp_client):
+    client, _test_sessions, _redis, _appointment_date, sent_messages = whatsapp_client
+    menu = send_twilio_message(
+        client,
+        "SM-no-reschedule-start",
+        "I want to book an appointment",
+    )
+    assert "3. Reschedule my appointment" in menu.text
+    start = send_twilio_message(client, "SM-no-reschedule-option", "3")
+    assert "sent a 6-digit OTP" in start.text
+    otp = re.search(r"\b(\d{6})\b", sent_messages[-1]["body"]).group(1)
+
+    response = send_twilio_message(client, "SM-no-reschedule-otp", otp)
+
+    assert "don't have any upcoming appointments" in response.text
+
+
 def test_whatsapp_collects_doctor_date_and_time_one_at_a_time(whatsapp_client):
     client, _test_sessions, _redis, appointment_date, sent_messages = whatsapp_client
 
@@ -170,6 +270,8 @@ def test_whatsapp_collects_doctor_date_and_time_one_at_a_time(whatsapp_client):
 
     date_question = send_twilio_message(client, "SM-step-2", "Test Doctor")
     assert "What date would you like?" in date_question.text
+    assert "YYYY-MM-DD" in date_question.text
+    assert appointment_date.isoformat() in date_question.text
 
     time_question = send_twilio_message(client, "SM-step-3", "tomorrow")
     assert "What time would you like?" in time_question.text
@@ -203,31 +305,68 @@ def test_whatsapp_unavailable_slot_links_to_prefilled_booking_page(whatsapp_clie
     assert "9:30" not in reply.text
 
 
-def test_new_whatsapp_number_gets_registration_link_without_otp(
-    whatsapp_client,
-):
-    client, _test_sessions, _redis, _appointment_date, sent_messages = whatsapp_client
+def test_new_whatsapp_patient_is_registered_and_sent_an_otp(whatsapp_client):
+    client, test_sessions, _redis, _appointment_date, sent_messages = whatsapp_client
+    sender = "+919000000077"
 
-    response = send_twilio_message(
+    intent = send_twilio_message(
         client,
         "SM-unregistered-intent",
         "Book an appointment tomorrow",
-        sender="+919000000077",
+        sender=sender,
     )
-    assert "Book here on WhatsApp" in response.text
-    response = send_twilio_message(
+    assert "Book here on WhatsApp" in intent.text
+
+    name_question = send_twilio_message(
         client,
         "SM-unregistered-channel",
         "2",
-        sender="+919000000077",
+        sender=sender,
     )
+    assert "you are a new patient" in name_question.text
+    assert "full name" in name_question.text
+    assert "date of birth" in name_question.text.casefold()
+    assert "gender" in name_question.text.casefold()
+    assert "I couldn't find an active patient" not in name_question.text
+    assert "blood group" not in name_question.text
 
-    assert response.status_code == 200
-    assert "Please register on the Clinova website" in response.text
-    assert "https://clinova.example" in response.text
-    assert "PatientProfile" not in response.text
-    assert "Test Doctor" not in response.text
+    invalid_details = send_twilio_message(
+        client,
+        "SM-unregistered-invalid-details",
+        "Full name: New WhatsApp Patient\nDate of birth: tomorrow\nGender: female",
+        sender=sender,
+    )
+    assert "YYYY-MM-DD" in invalid_details.text
     assert sent_messages == []
+
+    otp_reply = send_twilio_message(
+        client,
+        "SM-unregistered-details",
+        "Full name: New WhatsApp Patient\nDate of birth: 1990-03-15\nGender: female",
+        sender=sender,
+    )
+    assert "account is ready" in otp_reply.text
+    assert "sent a 6-digit OTP" in otp_reply.text
+    assert sent_messages[-1]["to"] == f"whatsapp:{sender}"
+
+    with test_sessions() as db:
+        user = db.scalar(select(User).where(User.phone == sender))
+        profile = db.scalar(
+            select(PatientProfile).where(PatientProfile.user_id == user.id)
+        )
+        assert user.full_name == "New WhatsApp Patient"
+        assert profile.date_of_birth == date(1990, 3, 15)
+        assert profile.gender == "female"
+
+    code = re.search(r"\b(\d{6})\b", sent_messages[-1]["body"]).group(1)
+    doctor_question = send_twilio_message(
+        client,
+        "SM-unregistered-otp",
+        code,
+        sender=sender,
+    )
+    assert "Your phone is verified." in doctor_question.text
+    assert "Which doctor would you like?" in doctor_question.text
 
 
 def test_whatsapp_hi_and_website_option_show_signup_and_booking_steps(whatsapp_client):
@@ -241,6 +380,7 @@ def test_whatsapp_hi_and_website_option_show_signup_and_booking_steps(whatsapp_c
     booking = send_twilio_message(client, "SM-book-after-hi", "I want to book an appointment")
     assert "1. Book on the website" in booking.text
     assert "2. Book here on WhatsApp" in booking.text
+    assert "3. Reschedule my appointment" in booking.text
 
     website = send_twilio_message(client, "SM-website-choice", "1")
     assert "https://clinova.example" in website.text
